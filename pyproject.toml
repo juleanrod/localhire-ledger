@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "localhire-backend"
+version = "0.1.0"
+description = "Civic Labor & Direct-Hire Transparency Ledger backend (DOL LCA + Census ZCTA + USCIS Hub)"
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=2.0.0",
+    "python-calamine>=0.11.0",
+    "pyarrow>=27.0.0",
+    "beautifulsoup4>=4.15.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pydantic>=2.9.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.28.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["backend/tests"]
+addopts = "-ra"

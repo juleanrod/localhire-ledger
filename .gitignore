@@ -1,0 +1,54 @@
+# Raw DOL disclosures (contain unredacted FEINs, attorney/preparer PII, local paths),
+# staging/processed datasets, and compiled Parquet snapshots
+/data/
+
+# Secrets, environment files, and cloud credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*credentials*.json
+*service-account*.json
+*service_account*.json
+.firebase/
+.gcloud/
+
+# Python environments, caches, and database files
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.duckdb
+*.duckdb.wal
+
+# Frontend dependencies, build output, and logs
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+*.tsbuildinfo
+*.log
+.pnpm-debug.log*
+npm-debug.log*
+yarn-error.log*
+
+# OS, editor, and temporary files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+tmp/
