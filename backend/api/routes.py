@@ -709,16 +709,15 @@ def create_router(store: SnapshotStore) -> APIRouter:
         recipient_phone = emp[12]
 
         greeting = f"Hello {recipient_name}," if recipient_name else f"Hello {emp[2]} Recruiting Team,"
-        email_subject = f"Local U.S. Applicant — {lead_role} ({loc_label}) — Immediate Start, No Visa Sponsorship Needed"
+        email_subject = f"Local U.S. Applicant - {lead_role} ({loc_label})"
         email_body = (
             f"{greeting}\n\n"
-            f"I saw from public U.S. Department of Labor filings that {emp[2]} is hiring for {lead_role} roles "
-            f"in {loc_label} (around {_fmt_usd(attested_wage)}).\n\n"
-            f"I am a qualified, U.S. work-authorized professional based locally and would love to be considered directly "
-            f"for current or upcoming openings on this team—without any third-party recruiters, visa lottery delays, or "
-            f"$5,000-$15,000+ in sponsorship and legal fees.\n\n"
-            f"Could you please connect me with the hiring manager or share the direct application link for this role? "
-            f"I have attached my resume and am available to start immediately.\n\n"
+            f"I saw in public U.S. Department of Labor filings that {emp[2]} filed for {lead_role} roles "
+            f"in {loc_label} (listed at {_fmt_usd(attested_wage)}).\n\n"
+            f"I am a local, U.S. work-authorized candidate and would like to apply directly for current or "
+            f"upcoming openings on this team, with immediate start and no visa sponsorship or third-party recruiter fees.\n\n"
+            f"Could you share the direct application link or connect me with the hiring manager? "
+            f"My resume is attached.\n\n"
             f"Thank you,\n[Your Name]\n[Your Phone / LinkedIn]"
         )
 
@@ -747,8 +746,8 @@ def create_router(store: SnapshotStore) -> APIRouter:
             email_body=email_body,
             key_advantages=[
                 "Local U.S. work-authorized applicant ready to start immediately.",
-                "Saves $5,000-$15,000+ in USCIS filing and immigration attorney fees.",
-                "Zero H-1B lottery uncertainty or visa transfer wait times.",
+                "No USCIS filing fees, immigration attorney fees, or recruiter commissions.",
+                "No H-1B lottery uncertainty or visa transfer wait times.",
             ],
         )
 

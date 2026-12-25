@@ -8,7 +8,9 @@ import {
   type ManualTermId,
 } from "../lib/fieldManual";
 import type { SnapshotMeta } from "../lib/types";
+import { Button } from "./primitives/Button";
 import { IconChevronRight, IconSearch, IconShield } from "./primitives/Icons";
+import { SectionHeader } from "./primitives/SectionHeader";
 import { SheetDrawer } from "./primitives/SheetDrawer";
 
 interface FieldManualDrawerProps {
@@ -37,7 +39,6 @@ export function FieldManualDrawer({
   const [category, setCategory] = useState<ManualCategoryKey | "all">("all");
   const [openIds, setOpenIds] = useState<Set<ManualTermId>>(() => new Set(DEFAULT_OPEN_TERMS));
 
-  // Deep-link to a specific term whenever the drawer opens targeting activeTermId
   useEffect(() => {
     if (!open || !activeTermId) return;
     setQuery("");
@@ -100,12 +101,11 @@ export function FieldManualDrawer({
       open={open}
       onClose={onClose}
       widthClass="w-[min(44rem,95%)]"
-      title="Public Field Manual & Plain-English Term Guide"
-      subtitle="How to read H-1B visa filings, pay floors, recruitment loopholes, and direct company contacts"
+      title="Term Guide"
+      subtitle="Plain definitions for visa filings, pay floors, exemptions, and contacts"
     >
-      {/* Sticky Search & Chapter Filter Bar */}
       <search
-        aria-label="Search terminology manual"
+        aria-label="Search term guide"
         className="sticky top-0 z-10 border-b border-stroke-default bg-surface-2 px-4 py-3"
       >
         <div className="flex items-center gap-2">
@@ -119,93 +119,49 @@ export function FieldManualDrawer({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search any term (e.g. $60k exemption, transfer, Level I, dependent, body shop)..."
+              placeholder="Search terms (60k exemption, transfer, Level I, dependent)..."
               className="h-8 w-full rounded-sm border border-stroke-default bg-surface-1 pl-8 pr-3 text-xs text-ink-primary placeholder:text-ink-muted transition-colors hover:border-stroke-strong fc-surface"
             />
           </div>
 
-          <button
-            type="button"
+          <Button
+            size="md"
             disabled={isSearching || filteredTerms.length === 0}
             aria-expanded={allVisibleExpanded}
             onClick={toggleAllVisible}
-            className="inline-flex h-8 shrink-0 items-center rounded-sm border border-stroke-default bg-surface-1 px-2.5 text-xs font-medium text-ink-primary transition-colors hover:border-stroke-strong hover:bg-surface-3 disabled:opacity-45"
           >
             {allVisibleExpanded ? "Collapse All" : "Expand All"}
-          </button>
+          </Button>
         </div>
 
-        <div role="group" aria-label="Filter by manual chapter" className="mt-2 flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
+        <div role="group" aria-label="Filter by chapter" className="mt-2 flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="toggle"
+            size="sm"
+            active={category === "all"}
             aria-pressed={category === "all"}
             onClick={() => setCategory("all")}
-            className={`inline-flex h-7 items-center rounded-sm border px-2 text-xs transition-colors ${
-              category === "all"
-                ? "border-accent-navy border-b-2 bg-surface-1 font-semibold text-accent-navy"
-                : "border-stroke-subtle bg-surface-2 text-ink-secondary hover:bg-surface-1 hover:text-ink-primary"
-            }`}
           >
             All ({FIELD_MANUAL_TERMS.length})
-          </button>
-          {MANUAL_CATEGORIES.map((cat) => {
-            const active = category === cat.key;
-            return (
-              <button
-                key={cat.key}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setCategory(cat.key)}
-                className={`inline-flex h-7 items-center rounded-sm border px-2 text-xs transition-colors ${
-                  active
-                    ? "border-accent-navy border-b-2 bg-surface-1 font-semibold text-accent-navy"
-                    : "border-stroke-subtle bg-surface-2 text-ink-secondary hover:bg-surface-1 hover:text-ink-primary"
-                }`}
-              >
-                {cat.shortLabel}
-              </button>
-            );
-          })}
+          </Button>
+          {MANUAL_CATEGORIES.map((cat) => (
+            <Button
+              key={cat.key}
+              variant="toggle"
+              size="sm"
+              active={category === cat.key}
+              aria-pressed={category === cat.key}
+              onClick={() => setCategory(cat.key)}
+            >
+              {cat.shortLabel}
+            </Button>
+          ))}
         </div>
       </search>
 
-      {/* 30-Second Public Walkthrough (shown at rest when not searching) */}
-      {!isSearching && category === "all" && (
-        <section aria-labelledby="manual-walkthrough-heading" className="bg-surface-1 px-4 py-3.5">
-          <h2 id="manual-walkthrough-heading" className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
-            How to Read This Site in 30 Seconds
-          </h2>
-          <div className="mt-2 grid grid-cols-1 gap-px overflow-hidden rounded-sm border border-stroke-subtle bg-stroke-subtle sm:grid-cols-3">
-            <div className="bg-surface-2 p-2.5 text-xs">
-              <div className="font-semibold text-ink-primary">1. What These Filings Are</div>
-              <p className="mt-1 leading-relaxed text-ink-secondary">
-                Official U.S. Department of Labor wage filings (LCAs) submitted before a company sponsors an H-1B, E-3,
-                or H-1B1 visa. They show certified hiring intent and pay, not guaranteed live job ads.
-              </p>
-            </div>
-            <div className="bg-surface-2 p-2.5 text-xs">
-              <div className="font-semibold text-ink-primary">2. Spotting Red Flags</div>
-              <p className="mt-1 leading-relaxed text-ink-secondary">
-                Watch for heavy Level I–II (17th–34th percentile) pay, $0-over-minimum offers, &gt;15% H-1B dependency,
-                and the 1998 $60,000 exemption used to bypass U.S.-worker recruitment rules.
-              </p>
-            </div>
-            <div className="bg-surface-2 p-2.5 text-xs">
-              <div className="font-semibold text-ink-primary">3. Reaching Out Directly</div>
-              <p className="mt-1 leading-relaxed text-ink-secondary">
-                Filter to Direct Employers and use the official DOL filing contact email alongside the company careers
-                page—offering immediate start, $0 visa/legal fees, and zero lottery risk.
-              </p>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* Chapter Accordions (Non-exclusive native <details>, zero headings inside <summary>) */}
       {groupedChapters.length === 0 ? (
         <div className="p-6 text-center text-xs text-ink-muted">
-          No terms matched &ldquo;{query}&rdquo;. Try searching for &ldquo;60k&rdquo;, &ldquo;Level I&rdquo;,
-          &ldquo;transfer&rdquo;, &ldquo;dependent&rdquo;, or &ldquo;staffing&rdquo;.
+          No terms matched "{query}". Try "60k", "Level I", "transfer", "dependent", or "staffing".
         </div>
       ) : (
         groupedChapters.map(({ category: cat, terms }) => {
@@ -213,10 +169,7 @@ export function FieldManualDrawer({
           return (
             <section key={cat.key} aria-labelledby={headingId} className="bg-surface-1">
               <div className="border-b border-stroke-subtle bg-surface-2 px-4 py-2">
-                <h2 id={headingId} className="text-xs font-semibold uppercase tracking-wide text-ink-primary">
-                  {cat.label}
-                </h2>
-                <p className="mt-0.5 text-[11px] text-ink-muted">{cat.description}</p>
+                <SectionHeader as="h2" id={headingId} title={cat.label} />
               </div>
 
               <div className="divide-y divide-stroke-subtle">
@@ -232,60 +185,50 @@ export function FieldManualDrawer({
                         if (isSearching) return;
                         toggleOne(term.id, e.currentTarget.open);
                       }}
-                      className={`manual-disclosure ${isHighlighted ? "border-l-2 border-accent-navy" : ""}`}
+                      className="manual-disclosure"
                     >
                       <summary
-                        className={`flex cursor-pointer select-none items-start gap-2 px-4 py-2.5 text-xs transition-colors hover:bg-surface-2 ${
+                        className={`flex cursor-pointer select-none items-center gap-2 px-4 py-2.5 text-xs transition-colors hover:bg-surface-2 ${
                           isHighlighted ? "bg-tint-navy" : "bg-surface-1"
                         }`}
                       >
                         <IconChevronRight
-                          className={`mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform duration-150 ${
+                          className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform duration-150 ${
                             isOpen ? "rotate-90" : ""
                           }`}
                         />
-                        <span className="min-w-0 flex-1">
-                          <span className="block font-semibold text-ink-primary">{term.title}</span>
-                          <span className="mt-0.5 block text-[11px] text-ink-muted">{term.summary}</span>
-                        </span>
-                        <span className="hidden shrink-0 rounded-xs border border-stroke-subtle bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary sm:inline-block">
-                          {term.seenIn}
-                        </span>
+                        <span className="min-w-0 flex-1 font-semibold text-ink-primary">{term.title}</span>
                       </summary>
 
-                      <div className="space-y-2.5 border-t border-stroke-subtle bg-surface-1 px-4 py-3 pl-9 text-xs leading-relaxed text-ink-secondary">
+                      <div className="space-y-2 border-t border-stroke-subtle bg-surface-1 px-4 py-3 pl-9 text-xs leading-relaxed text-ink-secondary">
                         <p>{term.definition}</p>
 
                         {term.example && (
-                          <div className="border-l-2 border-stroke-strong bg-surface-2 px-3 py-2 text-xs text-ink-secondary">
+                          <p className="rounded-sm border border-stroke-subtle bg-surface-2 px-3 py-2 text-xs text-ink-secondary">
                             <span className="font-semibold text-ink-primary">Example: </span>
                             {term.example}
-                          </div>
+                          </p>
                         )}
 
                         <p>
-                          <span className="font-semibold text-ink-primary">Why it matters to you: </span>
+                          <span className="font-semibold text-ink-primary">Why it matters: </span>
                           {term.whyItMatters}
                         </p>
 
                         {term.id === "dol-dates-and-cutoff" && meta && (
-                          <p className="tabular-nums rounded-xs border border-stroke-subtle bg-surface-2 px-2.5 py-1.5 text-[11px] text-ink-secondary">
-                            Currently loaded: {meta.fiscal_quarters_loaded.map(formatQuarterLabel).join(", ")} (latest
-                            DOL decision date: <strong className="text-ink-primary">{meta.dataset_max_decision_date}</strong>).
+                          <p className="tabular-nums rounded-xs border border-stroke-subtle bg-surface-2 px-2.5 py-1.5 text-xs text-ink-secondary">
+                            Loaded: {meta.fiscal_quarters_loaded.map(formatQuarterLabel).join(", ")} (latest decision{" "}
+                            <strong className="text-ink-primary">{meta.dataset_max_decision_date}</strong>).
                           </p>
                         )}
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stroke-subtle pt-2 text-[11px] text-ink-muted">
-                          <span>Official source / rule: {term.legalBasis}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stroke-subtle pt-2 text-xs text-ink-muted">
+                          <span>Source: {term.legalBasis}</span>
                           {term.showRightsLink && (
-                            <button
-                              type="button"
-                              onClick={onOpenWorkerRights}
-                              className="inline-flex items-center gap-1 font-semibold text-accent-navy hover:underline"
-                            >
+                            <Button variant="ghost" size="sm" onClick={onOpenWorkerRights}>
                               <IconShield className="h-3.5 w-3.5" />
-                              <span>Open Official Reporting Links (DOJ / DOL)</span>
-                            </button>
+                              <span>Report Violations</span>
+                            </Button>
                           )}
                         </div>
                       </div>

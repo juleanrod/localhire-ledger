@@ -181,6 +181,61 @@ dialog.sheet-drawer[open] {
   display: none;
 }
 
+/* Full-row clickable hit target (Modern Web Guidance card pattern) */
+.clickable-row {
+  position: relative;
+}
+
+.clickable-row .row-primary-action::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.clickable-row .row-primary-action:focus-visible {
+  outline: none;
+}
+
+.clickable-row:has(.row-primary-action:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.clickable-row :is(a, button:not(.row-primary-action), input, summary) {
+  position: relative;
+  z-index: 1;
+}
+
+/* Single unified flat skeleton bar (zero gradients, zero glows) */
+.skeleton-bar {
+  display: block;
+  background-color: var(--surface-3);
+  border-radius: var(--radius-sm);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton-bar {
+    animation: skeleton-pulse 1.5s ease-in-out infinite;
+  }
+}
+
+@keyframes skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (forced-colors: active) {
+  .skeleton-bar {
+    forced-color-adjust: none;
+    background-color: GrayText;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

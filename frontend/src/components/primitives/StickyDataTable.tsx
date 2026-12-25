@@ -1,4 +1,5 @@
 import React, { useId } from "react";
+import { Skeleton } from "./Skeleton";
 
 export interface TableColumn<T> {
   key: string;
@@ -14,9 +15,12 @@ interface StickyDataTableProps<T> {
   columns: TableColumn<T>[];
   rows: T[];
   rowKey: (row: T) => string;
+  loading?: boolean;
+  skeletonRows?: number;
   sortKey?: string;
   sortDir?: "ascending" | "descending";
   onSort?: (key: string) => void;
+  onRowClick?: (row: T) => void;
   emptyMessage?: string;
   maxHeightClass?: string;
 }
@@ -26,19 +30,24 @@ export function StickyDataTable<T>({
   columns,
   rows,
   rowKey,
+  loading = false,
+  skeletonRows = 8,
   sortKey,
   sortDir = "descending",
   onSort,
-  emptyMessage = "No matching records found.",
+  onRowClick,
+  emptyMessage = "No matching filings found.",
   maxHeightClass = "max-h-[70dvh]",
 }: StickyDataTableProps<T>) {
   const captionId = useId();
+  const showSkeleton = loading && rows.length === 0;
 
   return (
     <div
       tabIndex={0}
       role="region"
       aria-labelledby={captionId}
+      aria-busy={loading}
       className={`table-scroll-region ${maxHeightClass} rounded-sm border border-stroke-default bg-surface-1 fc-surface`}
     >
       <table className="civic-table text-left text-xs">
@@ -73,7 +82,7 @@ export function StickyDataTable<T>({
                     >
                       <span>{col.header}</span>
                       {isSorted && (
-                        <span aria-hidden="true" className="tabular-nums text-[10px] text-accent-navy">
+                        <span aria-hidden="true" className="tabular-nums text-xs text-accent-navy">
                           {sortDir === "ascending" ? "ASC" : "DESC"}
                         </span>
                       )}
@@ -87,7 +96,17 @@ export function StickyDataTable<T>({
           </tr>
         </thead>
         <tbody className="divide-y divide-stroke-subtle">
-          {rows.length === 0 ? (
+          {showSkeleton ? (
+            Array.from({ length: skeletonRows }, (_, idx) => (
+              <tr key={`skeleton-${idx}`}>
+                {columns.map((col) => (
+                  <td key={col.key} className="border-b border-stroke-subtle px-3 py-2.5">
+                    <Skeleton className={col.align === "right" ? "ml-auto h-4 w-16" : "h-4 w-28"} />
+                  </td>
+                ))}
+              </tr>
+            ))
+          ) : rows.length === 0 ? (
             <tr>
               <td colSpan={columns.length} className="px-4 py-8 text-center text-ink-muted">
                 {emptyMessage}
@@ -95,7 +114,19 @@ export function StickyDataTable<T>({
             </tr>
           ) : (
             rows.map((row) => (
-              <tr key={rowKey(row)} className="transition-colors hover:bg-surface-2">
+              <tr
+                key={rowKey(row)}
+                onClick={
+                  onRowClick
+                    ? (e) => {
+                        const target = e.target as HTMLElement | null;
+                        if (target?.closest("a, button, summary, details, input")) return;
+                        onRowClick(row);
+                      }
+                    : undefined
+                }
+                className={`transition-colors hover:bg-surface-2 ${onRowClick ? "cursor-pointer" : ""}`}
+              >
                 {columns.map((col) => {
                   const alignCls = col.align === "right" ? "text-right" : "text-left";
                   if (col.isRowHeader) {

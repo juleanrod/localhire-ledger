@@ -21,6 +21,14 @@ import { FilingLedger } from "./views/FilingLedger";
 import { OutreachBoard } from "./views/OutreachBoard";
 import { TriageCockpit } from "./views/TriageCockpit";
 
+export type ActiveOverlay =
+  | { kind: "none" }
+  | { kind: "palette" }
+  | { kind: "manual"; termId: ManualTermId | null }
+  | { kind: "rights" }
+  | { kind: "methodology" }
+  | { kind: "lead"; leadId: string };
+
 function initialViewFromPath(): ViewKey {
   const p = window.location.pathname;
   if (p.startsWith("/board")) return "board";
@@ -35,18 +43,19 @@ function LocalHireAppInner() {
   const [selectedEmployerId, setSelectedEmployerId] = useState<string | null>(null);
   const [meta, setMeta] = useState<SnapshotMeta | null>(null);
   const [triageTotal, setTriageTotal] = useState<number | null>(null);
-
   const [leads, setLeads] = useState<TrackedLead[]>(loadTrackedLeads);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [rightsOpen, setRightsOpen] = useState(false);
-  const [methodOpen, setMethodOpen] = useState(false);
-  const [manualOpen, setManualOpen] = useState(false);
-  const [manualTermId, setManualTermId] = useState<ManualTermId | null>(null);
 
+  // Single mutually-exclusive overlay state guarantees modals never nest
+  const [overlay, setOverlay] = useState<ActiveOverlay>({ kind: "none" });
+
+  const closeOverlay = useCallback(() => setOverlay({ kind: "none" }), []);
+  const openPalette = useCallback(() => setOverlay({ kind: "palette" }), []);
   const openFieldManual = useCallback((termId?: ManualTermId) => {
-    setManualTermId(termId ?? null);
-    setManualOpen(true);
+    setOverlay({ kind: "manual", termId: termId ?? null });
   }, []);
+  const openWorkerRights = useCallback(() => setOverlay({ kind: "rights" }), []);
+  const openMethodology = useCallback(() => setOverlay({ kind: "methodology" }), []);
+  const openLeadDrawer = useCallback((leadId: string) => setOverlay({ kind: "lead", leadId }), []);
 
   const trackedIds = useMemo(() => new Set(leads.map((l) => l.legal_entity_id)), [leads]);
 
@@ -68,6 +77,7 @@ function LocalHireAppInner() {
 
   const navigateView = useCallback((next: ViewKey) => {
     setActiveView(next);
+    setOverlay({ kind: "none" });
     const targetPath = next === "triage" ? "/" : `/${next}`;
     if (window.location.pathname !== targetPath) {
       window.history.pushState(null, "", `${targetPath}${window.location.search}`);
@@ -80,14 +90,14 @@ function LocalHireAppInner() {
 
   const resetFilters = useCallback(() => {
     setFilters(DEFAULT_FILTERS);
-    announce("Filters reset to default direct-employer view.");
+    announce("Filters reset to Direct Employers.");
   }, [announce]);
 
   const toggleTrackFromSummary = useCallback(
     (emp: EmployerSummary) => {
       setLeads((prev) => {
         if (prev.some((l) => l.legal_entity_id === emp.legal_entity_id)) {
-          announce(`Removed ${emp.display_name} from Outreach Board.`);
+          announce(`Removed ${emp.display_name} from My Outreach.`);
           return prev.filter((l) => l.legal_entity_id !== emp.legal_entity_id);
         }
         const searchQ = emp.corporate_domain
@@ -107,7 +117,7 @@ function LocalHireAppInner() {
           direct_employer_score: emp.direct_employer_score,
           careers_url: `https://www.google.com/search?q=${encodeURIComponent(searchQ)}`,
         });
-        announce(`Saved ${emp.display_name} to Outreach Board.`);
+        announce(`Saved ${emp.display_name} to My Outreach.`);
         return [lead, ...prev];
       });
     },
@@ -118,7 +128,7 @@ function LocalHireAppInner() {
     (dossier: EmployerDossier) => {
       setLeads((prev) => {
         if (prev.some((l) => l.legal_entity_id === dossier.legal_entity_id)) {
-          announce(`Removed ${dossier.display_name} from Outreach Board.`);
+          announce(`Removed ${dossier.display_name} from My Outreach.`);
           return prev.filter((l) => l.legal_entity_id !== dossier.legal_entity_id);
         }
         const lead = createLeadFromInput({
@@ -135,7 +145,7 @@ function LocalHireAppInner() {
           direct_employer_score: dossier.direct_employer_score,
           careers_url: dossier.careers_links.official_careers_search_url,
         });
-        announce(`Saved ${dossier.display_name} to Outreach Board.`);
+        announce(`Saved ${dossier.display_name} to My Outreach.`);
         return [lead, ...prev];
       });
     },
@@ -153,6 +163,7 @@ function LocalHireAppInner() {
 
   const removeLead = useCallback((id: string) => {
     setLeads((prev) => prev.filter((l) => l.id !== id));
+    setOverlay((cur) => (cur.kind === "lead" && cur.leadId === id ? { kind: "none" } : cur));
   }, []);
 
   return (
@@ -162,10 +173,10 @@ function LocalHireAppInner() {
       meta={meta}
       triageCount={triageTotal}
       boardCount={leads.length}
-      onOpenCommandPalette={() => setPaletteOpen(true)}
+      onOpenCommandPalette={openPalette}
       onOpenFieldManual={openFieldManual}
-      onOpenWorkerRights={() => setRightsOpen(true)}
-      onOpenMethodology={() => setMethodOpen(true)}
+      onOpenWorkerRights={openWorkerRights}
+      onOpenMethodology={openMethodology}
     >
       {activeView === "triage" && (
         <TriageCockpit
@@ -182,7 +193,7 @@ function LocalHireAppInner() {
             navigateView("ledger");
           }}
           onOpenFieldManual={openFieldManual}
-          onOpenWorkerRights={() => setRightsOpen(true)}
+          onOpenWorkerRights={openWorkerRights}
           onTotalCountChange={setTriageTotal}
         />
       )}
@@ -190,11 +201,14 @@ function LocalHireAppInner() {
       {activeView === "board" && (
         <OutreachBoard
           leads={leads}
+          activeLeadId={overlay.kind === "lead" ? overlay.leadId : null}
+          onOpenLead={openLeadDrawer}
+          onCloseLead={closeOverlay}
           onMoveStage={moveLeadStage}
           onUpdateLead={updateLead}
           onRemoveLead={removeLead}
           onReplaceAllLeads={setLeads}
-          onOpenWorkerRights={() => setRightsOpen(true)}
+          onOpenWorkerRights={openWorkerRights}
         />
       )}
 
@@ -212,31 +226,30 @@ function LocalHireAppInner() {
       )}
 
       <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
+        open={overlay.kind === "palette"}
+        onClose={closeOverlay}
         filters={filters}
         onNavigateView={navigateView}
         onApplyFilterPatch={patchFilters}
         onSelectEmployer={setSelectedEmployerId}
         onOpenFieldManual={openFieldManual}
-        onOpenWorkerRights={() => setRightsOpen(true)}
-        onOpenMethodology={() => setMethodOpen(true)}
+        onOpenWorkerRights={openWorkerRights}
+        onOpenMethodology={openMethodology}
       />
 
       <FieldManualDrawer
-        open={manualOpen}
-        activeTermId={manualTermId}
-        onClose={() => setManualOpen(false)}
-        onOpenWorkerRights={() => {
-          setManualOpen(false);
-          setRightsOpen(true);
-        }}
+        open={overlay.kind === "manual"}
+        activeTermId={overlay.kind === "manual" ? overlay.termId : null}
+        onClose={closeOverlay}
+        onOpenWorkerRights={openWorkerRights}
         meta={meta}
       />
-      <WorkerRightsDrawer open={rightsOpen} onClose={() => setRightsOpen(false)} />
+
+      <WorkerRightsDrawer open={overlay.kind === "rights"} onClose={closeOverlay} />
+
       <MethodologyModal
-        open={methodOpen}
-        onClose={() => setMethodOpen(false)}
+        open={overlay.kind === "methodology"}
+        onClose={closeOverlay}
         onOpenFieldManual={openFieldManual}
         meta={meta}
       />

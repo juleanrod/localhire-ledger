@@ -134,7 +134,6 @@ export interface LocalTalentBriefData {
   prevailing_wage_usd: number | null;
   pw_wage_level: WageLevel;
   wage_floor_delta_usd: number | null;
-  estimated_fee_savings_range_usd: string;
   email_subject: string;
   email_body: string;
   key_advantages: string[];

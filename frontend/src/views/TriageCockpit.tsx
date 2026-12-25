@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
+import { EmployerDossier } from "../components/EmployerDossier";
+import { FilterBar } from "../components/FilterBar";
+import { Badge, type ExceptionBadgeTone } from "../components/primitives/Badge";
+import { Button } from "../components/primitives/Button";
+import { ClickableRow } from "../components/primitives/ClickableRow";
+import { IconBookmark } from "../components/primitives/Icons";
+import { MetricStrip, type MetricItem } from "../components/primitives/MetricStrip";
+import { PaginationBar } from "../components/primitives/PaginationBar";
+import { Skeleton } from "../components/primitives/Skeleton";
 import { fetchEmployerDossier, fetchEmployers } from "../lib/api";
-import { formatUsd, formatWageDelta } from "../lib/discourse";
+import { formatUsd } from "../lib/discourse";
 import type { ManualTermId } from "../lib/fieldManual";
 import type {
   AreaSummaryMetrics,
@@ -8,10 +17,6 @@ import type {
   EmployerSummary,
   FilterState,
 } from "../lib/types";
-import { EmployerDossier } from "../components/EmployerDossier";
-import { FilterBar } from "../components/FilterBar";
-import { IconBookmark } from "../components/primitives/Icons";
-import { TermHelpButton } from "../components/primitives/TermHelpButton";
 
 interface TriageCockpitProps {
   filters: FilterState;
@@ -29,6 +34,25 @@ interface TriageCockpitProps {
 }
 
 const PAGE_SIZE = 30;
+
+function getRowExceptionBadge(emp: EmployerSummary): { label: string; tone: ExceptionBadgeTone } | null {
+  if (emp.watchlist_tags.includes("WILLFUL_VIOLATOR")) {
+    return { label: "Violator", tone: "critical" };
+  }
+  if (emp.score_band === "STAFFING") {
+    return { label: "Staffing", tone: "critical" };
+  }
+  if (emp.exemption_60k_filings > 0) {
+    return { label: "$60k exempt", tone: "warning" };
+  }
+  if (emp.score_band === "MIXED") {
+    return { label: "Consulting", tone: "neutral" };
+  }
+  if (emp.watchlist_tags.includes("PAYS_BARE_MINIMUM")) {
+    return { label: "Min pay", tone: "warning" };
+  }
+  return null;
+}
 
 export function TriageCockpit({
   filters,
@@ -116,13 +140,42 @@ export function TriageCockpit({
     return () => ctrl.abort();
   }, [selectedEmployerId, filters.state, filters.zip5, filters.radiusMiles]);
 
-  const scopeLabel = filters.zip5
-    ? filters.radiusMiles
-      ? `within ${filters.radiusMiles} mi of ${filters.zip5}`
-      : `in ZIP ${filters.zip5}`
-    : filters.state
-      ? `in ${filters.state}`
-      : "nationwide";
+  const metricItems: MetricItem[] = [
+    {
+      key: "new-transfer",
+      label: "New & Transfer Filings",
+      value: areaSummary ? areaSummary.new_and_transfer_filings.toLocaleString() : "",
+      helpTermId: "new-and-transfer-visa-jobs",
+      helpLabel: "New and Transfer Visa Jobs",
+    },
+    {
+      key: "entry-junior",
+      label: "Entry & Junior Pay (L1-L2)",
+      value: areaSummary ? areaSummary.entry_junior_filings.toLocaleString() : "",
+      subvalue: areaSummary ? `(${areaSummary.entry_junior_pct}%)` : undefined,
+      helpTermId: "prevailing-wage-levels",
+      helpLabel: "Entry and Junior Pay Tiers",
+    },
+    {
+      key: "legal-min",
+      label: "At Legal Minimum",
+      value: areaSummary ? areaSummary.bare_minimum_filings.toLocaleString() : "",
+      subvalue: areaSummary ? `(${areaSummary.bare_minimum_pct}%)` : undefined,
+      tone: areaSummary && areaSummary.bare_minimum_filings > 0 ? "warning" : "default",
+      helpTermId: "over-legal-min-bare-minimum",
+      helpLabel: "At Legal Minimum Floor",
+    },
+    {
+      key: "direct-email",
+      label: "With Direct Email",
+      value: areaSummary ? areaSummary.direct_email_employers.toLocaleString() : "",
+      subvalue: areaSummary ? `of ${areaSummary.matching_employers.toLocaleString()}` : undefined,
+      helpTermId: "direct-vs-law-firm-email",
+      helpLabel: "Direct Company Email vs. Law Firm Email",
+    },
+  ];
+
+  const showListSkeleton = listLoading && employers.length === 0;
 
   return (
     <div className="flex flex-1 min-h-0 flex-col">
@@ -134,83 +187,31 @@ export function TriageCockpit({
         onOpenFieldManual={onOpenFieldManual}
       />
 
-      {/* Live Area Overview Strip — Plain-English summary of current filter slice */}
-      {areaSummary && (
-        <section
-          aria-label={`Area summary ${scopeLabel}`}
-          className="grid shrink-0 grid-cols-2 gap-px border-b border-stroke-default bg-stroke-subtle lg:grid-cols-4"
-        >
-          <div className="bg-surface-1 px-4 py-2">
-            <div className="flex items-center gap-1 text-[11px] font-medium text-ink-muted">
-              <span className="truncate">New &amp; Transfer Visa Jobs ({scopeLabel})</span>
-              <TermHelpButton
-                termId="new-and-transfer-visa-jobs"
-                label="New and Transfer Visa Jobs"
-                onExplain={onOpenFieldManual}
-              />
-            </div>
-            <div className="tabular-nums text-sm font-semibold text-ink-primary">
-              {areaSummary.new_and_transfer_filings.toLocaleString()}
-            </div>
-          </div>
-          <div className="bg-surface-1 px-4 py-2">
-            <div className="flex items-center gap-1 text-[11px] font-medium text-ink-muted">
-              <span className="truncate">Entry / Junior Pay Filings (Levels I–II)</span>
-              <TermHelpButton
-                termId="prevailing-wage-levels"
-                label="Entry and Junior Pay Filings"
-                onExplain={onOpenFieldManual}
-              />
-            </div>
-            <div className="tabular-nums text-sm font-semibold text-ink-primary">
-              {areaSummary.entry_junior_filings.toLocaleString()}{" "}
-              <span className="text-xs font-normal text-ink-muted">({areaSummary.entry_junior_pct}%)</span>
-            </div>
-          </div>
-          <div className="bg-surface-1 px-4 py-2">
-            <div className="flex items-center gap-1 text-[11px] font-medium text-ink-muted">
-              <span className="truncate">Paying Bare Legal Minimum Floor</span>
-              <TermHelpButton
-                termId="over-legal-min-bare-minimum"
-                label="Paying Bare Legal Minimum Floor"
-                onExplain={onOpenFieldManual}
-              />
-            </div>
-            <div className="tabular-nums text-sm font-semibold text-signal-warning">
-              {areaSummary.bare_minimum_filings.toLocaleString()}{" "}
-              <span className="text-xs font-normal text-ink-muted">({areaSummary.bare_minimum_pct}%)</span>
-            </div>
-          </div>
-          <div className="bg-surface-1 px-4 py-2">
-            <div className="flex items-center gap-1 text-[11px] font-medium text-ink-muted">
-              <span className="truncate">Companies With Direct Email</span>
-              <TermHelpButton
-                termId="direct-vs-law-firm-email"
-                label="Direct Company Email vs. Law Firm Email"
-                onExplain={onOpenFieldManual}
-              />
-            </div>
-            <div className="tabular-nums text-sm font-semibold text-signal-positive">
-              {areaSummary.direct_email_employers.toLocaleString()}{" "}
-              <span className="text-xs font-normal text-ink-muted">of {areaSummary.matching_employers.toLocaleString()}</span>
-            </div>
-          </div>
-        </section>
-      )}
+      {/* Permanent Area Overview Strip (zero vertical jump on initial load) */}
+      <MetricStrip
+        ariaLabel="Area summary"
+        items={metricItems}
+        loading={listLoading && !areaSummary}
+        surface="surface-1"
+        onExplainTerm={onOpenFieldManual}
+      />
 
       {/* Split-pane containment on desktop (FE-LAY-1) */}
       <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-[minmax(340px,420px)_1fr] lg:overflow-hidden">
         {/* Left Queue Pane */}
         <section
-          aria-label="Companies filing visa sponsorships"
+          aria-label="Companies"
+          aria-busy={listLoading}
           className="flex min-h-0 flex-col border-b border-stroke-subtle bg-surface-1 lg:border-b-0 lg:border-r"
         >
           <div className="flex h-10 shrink-0 items-center justify-between border-b border-stroke-subtle bg-surface-2 px-4 text-xs">
-            <span className="font-semibold text-ink-primary">
-              {listLoading ? "Searching..." : `${total.toLocaleString()} Companies`}
-            </span>
+            {showListSkeleton ? (
+              <Skeleton className="h-4 w-28" />
+            ) : (
+              <span className="font-semibold text-ink-primary">{total.toLocaleString()} companies</span>
+            )}
             <span className="tabular-nums text-ink-muted">
-              {total > 0 ? `${offset + 1}–${Math.min(offset + PAGE_SIZE, total)}` : "0 results"}
+              {total > 0 ? `${offset + 1}-${Math.min(offset + PAGE_SIZE, total)}` : "0"}
             </span>
           </div>
 
@@ -223,111 +224,76 @@ export function TriageCockpit({
 
             {!zipFound && (
               <div className="p-4 text-xs text-signal-warning">
-                ZIP code <span className="tabular-nums font-semibold">{filters.zip5}</span> was not found in the 2025
-                Census ZCTA directory. Try a nearby 5-digit ZIP or filter by State.
+                ZIP <span className="tabular-nums font-semibold">{filters.zip5}</span> not found in Census ZCTA data.
+                Try a nearby ZIP or filter by State.
               </div>
             )}
 
+            {showListSkeleton &&
+              Array.from({ length: 10 }, (_, idx) => (
+                <div key={`row-skel-${idx}`} className="space-y-2 px-4 py-3">
+                  <Skeleton className="h-4 w-44" />
+                  <Skeleton className="h-3.5 w-56" />
+                </div>
+              ))}
+
             {!listLoading && zipFound && employers.length === 0 && (
               <div className="p-6 text-center text-xs text-ink-muted">
-                No companies match these filters. Try widening your ZIP radius or resetting filters.
+                No companies match these filters. Widen the radius or reset filters.
               </div>
             )}
 
             {employers.map((emp) => {
               const selected = emp.legal_entity_id === selectedEmployerId;
               const tracked = trackedIds.has(emp.legal_entity_id);
-              const badgeCls =
-                emp.score_band === "STAFFING"
-                  ? "text-signal-critical bg-tint-critical"
-                  : emp.watchlist_tags.length > 0 && filters.watchlistOnly
-                    ? "text-signal-warning bg-tint-warning"
-                    : "text-signal-positive bg-tint-positive";
-              const badgeText =
-                emp.score_band === "STAFFING"
-                  ? "Staffing"
-                  : emp.exemption_60k_filings > 0 && filters.watchlistOnly
-                    ? `${emp.exemption_60k_filings} $60k ex.`
-                    : `Direct ${emp.direct_employer_score}`;
+              const exceptionBadge = getRowExceptionBadge(emp);
 
               return (
-                <div
-                  key={emp.legal_entity_id}
-                  className={`group flex items-start justify-between gap-2 px-4 py-2.5 transition-colors ${
-                    selected ? "bg-tint-navy" : "bg-surface-1 hover:bg-surface-2"
-                  }`}
-                >
+                <ClickableRow key={emp.legal_entity_id} selected={selected} className="flex items-start justify-between gap-2 px-4 py-2.5">
                   <button
                     type="button"
                     onClick={() => onSelectEmployerId(emp.legal_entity_id)}
-                    className="min-w-0 flex-1 text-left"
+                    className="row-primary-action min-w-0 flex-1 text-left"
                   >
-                    {/* 2-Zone Card Row 1: Company Name + Clear Status Pill */}
                     <div className="flex items-center justify-between gap-2">
                       <span className="min-w-0 truncate text-xs font-semibold text-ink-primary">{emp.display_name}</span>
-                      <span className={`tabular-nums shrink-0 rounded-xs px-1.5 py-0.5 text-[11px] font-semibold ${badgeCls}`}>
-                        {badgeText}
-                      </span>
+                      {exceptionBadge && <Badge tone={exceptionBadge.tone}>{exceptionBadge.label}</Badge>}
                     </div>
-                    {/* 2-Zone Card Row 2: Plain-English jobs, pay, and direct email availability */}
-                    <div className="mt-1 flex items-center gap-1.5 truncate text-[11px] text-ink-muted">
+                    <div className="mt-1 flex items-center gap-3 truncate text-xs text-ink-muted">
                       <span className="tabular-nums font-medium text-ink-secondary">
-                        {emp.matched_external_filings} new jobs
+                        {emp.matched_external_filings} new
                       </span>
-                      <span>·</span>
                       <span className="tabular-nums">{formatUsd(emp.median_offered_wage_usd)}</span>
-                      <span>·</span>
-                      <span className="truncate">
-                        {emp.poc_email
-                          ? emp.poc_email_is_direct
-                            ? "Direct email"
-                            : "Law firm email"
-                          : formatWageDelta(emp.median_wage_floor_delta_usd)}
-                      </span>
+                      {emp.poc_email && !emp.poc_email_is_direct && (
+                        <span className="truncate text-signal-warning">Law firm email</span>
+                      )}
                     </div>
                   </button>
 
-                  {/* Quiet 24px micro-control (FE-UX-4) */}
-                  <button
-                    type="button"
-                    aria-label={
-                      tracked
-                        ? `Remove ${emp.display_name} from My Outreach Tracker`
-                        : `Save ${emp.display_name} to My Outreach Tracker`
-                    }
+                  <Button
+                    variant={tracked ? "secondary" : "ghost"}
+                    size="icon"
+                    active={tracked}
+                    aria-label={tracked ? `Remove ${emp.display_name} from My Outreach` : `Save ${emp.display_name}`}
                     aria-pressed={tracked}
                     onClick={() => onToggleTrackFromSummary(emp)}
-                    className={`mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-xs border transition-colors ${
-                      tracked
-                        ? "border-accent-teal bg-surface-1 text-accent-navy"
-                        : "border-transparent text-ink-muted hover:border-stroke-default hover:bg-surface-1 hover:text-ink-primary"
-                    }`}
+                    className="mt-0.5"
                   >
                     <IconBookmark filled={tracked} />
-                  </button>
-                </div>
+                  </Button>
+                </ClickableRow>
               );
             })}
           </div>
 
-          <div className="flex h-10 shrink-0 items-center justify-between border-t border-stroke-subtle bg-surface-2 px-4">
-            <button
-              type="button"
-              disabled={offset === 0}
-              onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
-              className="inline-flex h-7 items-center rounded-sm border border-stroke-default bg-surface-1 px-2.5 text-xs font-medium text-ink-primary transition-colors hover:border-stroke-strong disabled:opacity-40"
-            >
-              Previous
-            </button>
-            <button
-              type="button"
-              disabled={offset + PAGE_SIZE >= total}
-              onClick={() => setOffset((o) => o + PAGE_SIZE)}
-              className="inline-flex h-7 items-center rounded-sm border border-stroke-default bg-surface-1 px-2.5 text-xs font-medium text-ink-primary transition-colors hover:border-stroke-strong disabled:opacity-40"
-            >
-              Next
-            </button>
-          </div>
+          <PaginationBar
+            compact
+            offset={offset}
+            pageSize={PAGE_SIZE}
+            total={total}
+            onPrevious={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
+            onNext={() => setOffset((o) => o + PAGE_SIZE)}
+          />
         </section>
 
         {/* Right Independently Scrolling Company Profile */}

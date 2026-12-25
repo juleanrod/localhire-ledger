@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { formatQuarterLabel, VIEW_TITLES } from "../lib/discourse";
+import { VIEW_TITLES } from "../lib/discourse";
 import type { ManualTermId } from "../lib/fieldManual";
 import type { SnapshotMeta, ViewKey } from "../lib/types";
+import { Button } from "./primitives/Button";
 import {
   IconBoard,
   IconBook,
@@ -12,6 +13,7 @@ import {
   IconSidebarToggle,
   IconTriage,
 } from "./primitives/Icons";
+import { Skeleton } from "./primitives/Skeleton";
 
 interface AppShellProps {
   activeView: ViewKey;
@@ -60,7 +62,7 @@ export function AppShell({
     document.title = VIEW_TITLES[activeView].docTitle;
   }, [activeView]);
 
-  // Single-key '[' rail collapse & Cmd/Ctrl+K command palette shortcut (FE-LAY-2, FE-UX-1)
+  // Single-key '[' rail collapse, '?' term guide, and Cmd/Ctrl+K search shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -84,24 +86,24 @@ export function AppShell({
 
   const isSplitLocked = activeView === "triage";
 
-  const navItems: Array<{ key: ViewKey; label: string; icon: React.ReactNode; badge?: string }> = [
+  const navItems: Array<{ key: ViewKey; label: string; icon: React.ReactNode; count?: string }> = [
     {
       key: "triage",
       label: VIEW_TITLES.triage.navLabel,
       icon: <IconTriage />,
-      badge: triageCount != null ? triageCount.toLocaleString() : undefined,
+      count: triageCount != null ? triageCount.toLocaleString() : undefined,
     },
     {
       key: "board",
       label: VIEW_TITLES.board.navLabel,
       icon: <IconBoard />,
-      badge: String(boardCount),
+      count: String(boardCount),
     },
     {
       key: "ledger",
       label: VIEW_TITLES.ledger.navLabel,
       icon: <IconLedger />,
-      badge: meta ? meta.total_certified_filings.toLocaleString() : undefined,
+      count: meta ? meta.total_certified_filings.toLocaleString() : undefined,
     },
   ];
 
@@ -114,25 +116,25 @@ export function AppShell({
         Skip to main content
       </a>
 
-      {/* Sticky Icon-Collapsible Left Rail (FE-LAY-2) */}
+      {/* Sticky Icon-Collapsible Left Rail (FE-LAY-2, constant 1px borders, zero colored left stripes) */}
       <aside
         className={`sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-stroke-default bg-surface-2 transition-[width] duration-150 md:flex ${
-          collapsed ? "w-[56px]" : "w-[240px]"
+          collapsed ? "w-[56px]" : "w-[232px]"
         }`}
       >
         <div className="flex h-10 items-center justify-between border-b border-stroke-subtle px-3">
           {!collapsed && (
-            <span className="truncate text-xs font-bold tracking-tight text-accent-navy">LocalHire Ledger</span>
+            <span className="truncate text-sm font-semibold tracking-tight text-accent-navy">LocalHire Ledger</span>
           )}
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             onClick={() => setCollapsed((c) => !c)}
             aria-label={collapsed ? "Expand sidebar ([)" : "Collapse sidebar ([)"}
             aria-expanded={!collapsed}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
           >
             <IconSidebarToggle />
-          </button>
+          </Button>
         </div>
 
         <nav aria-label="Primary" className="flex-1 space-y-1 p-2">
@@ -144,19 +146,19 @@ export function AppShell({
                 type="button"
                 aria-current={active ? "page" : undefined}
                 onClick={() => onSelectView(item.key)}
-                className={`flex h-8 w-full items-center justify-between gap-2 rounded-sm px-2 text-xs font-medium transition-colors ${
+                className={`flex h-8 w-full items-center justify-between gap-2 rounded-sm border px-2 text-xs font-medium transition-colors fc-surface ${
                   active
-                    ? "border-l-2 border-accent-navy bg-surface-1 font-semibold text-accent-navy"
-                    : "text-ink-secondary hover:bg-surface-3 hover:text-ink-primary"
+                    ? "border-accent-navy bg-accent-navy text-on-solid"
+                    : "border-transparent text-ink-secondary hover:border-stroke-default hover:bg-surface-1 hover:text-ink-primary"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">
                   {item.icon}
                   {!collapsed && <span className="truncate">{item.label}</span>}
                 </span>
-                {!collapsed && item.badge && (
-                  <span className="tabular-nums rounded-xs bg-surface-2 px-1.5 py-0.5 text-[10px] text-ink-muted">
-                    {item.badge}
+                {!collapsed && item.count && (
+                  <span className={`tabular-nums text-xs ${active ? "text-on-solid" : "text-ink-muted"}`}>
+                    {item.count}
                   </span>
                 )}
               </button>
@@ -167,45 +169,35 @@ export function AppShell({
         <div className="space-y-1 border-t border-stroke-subtle p-2">
           <button
             type="button"
-            onClick={onOpenCommandPalette}
-            className="flex h-8 w-full items-center justify-between gap-2 rounded-sm px-2 text-xs text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <IconSearch />
-              {!collapsed && <span className="truncate">Quick Jump</span>}
-            </span>
-            {!collapsed && <kbd className="tabular-nums rounded-xs border border-stroke-default bg-surface-1 px-1 text-[10px]">Cmd+K</kbd>}
-          </button>
-
-          <button
-            type="button"
             onClick={() => onOpenFieldManual()}
-            title="Public Field Manual & Plain-English Glossary (?)"
-            className="flex h-8 w-full items-center justify-between gap-2 rounded-sm px-2 text-xs text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
+            title="Open Term Guide (?)"
+            className="flex h-8 w-full items-center justify-between gap-2 rounded-sm border border-transparent px-2 text-xs font-medium text-ink-secondary transition-colors hover:border-stroke-default hover:bg-surface-1 hover:text-ink-primary"
           >
             <span className="flex min-w-0 items-center gap-2">
               <IconBook />
-              {!collapsed && <span className="truncate">Field Manual</span>}
+              {!collapsed && <span className="truncate">Open Term Guide</span>}
             </span>
-            {!collapsed && <kbd className="tabular-nums rounded-xs border border-stroke-default bg-surface-1 px-1 text-[10px]">?</kbd>}
+            {!collapsed && <kbd className="tabular-nums text-xs text-ink-muted">?</kbd>}
           </button>
 
           <button
             type="button"
             onClick={onOpenWorkerRights}
-            className="flex h-8 w-full items-center gap-2 rounded-sm px-2 text-xs text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
+            title="Report Violations"
+            className="flex h-8 w-full items-center gap-2 rounded-sm border border-transparent px-2 text-xs font-medium text-ink-secondary transition-colors hover:border-stroke-default hover:bg-surface-1 hover:text-ink-primary"
           >
             <IconShield />
-            {!collapsed && <span className="truncate">Worker Rights</span>}
+            {!collapsed && <span className="truncate">Report Violations</span>}
           </button>
 
           <button
             type="button"
             onClick={onOpenMethodology}
-            className="flex h-8 w-full items-center gap-2 rounded-sm px-2 text-xs text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
+            title="View Data & Scoring"
+            className="flex h-8 w-full items-center gap-2 rounded-sm border border-transparent px-2 text-xs font-medium text-ink-secondary transition-colors hover:border-stroke-default hover:bg-surface-1 hover:text-ink-primary"
           >
             <IconInfo />
-            {!collapsed && <span className="truncate">Methodology</span>}
+            {!collapsed && <span className="truncate">View Data &amp; Scoring</span>}
           </button>
         </div>
       </aside>
@@ -218,64 +210,46 @@ export function AppShell({
               {VIEW_TITLES[activeView].heading}
             </h1>
 
-            {/* Mobile compact workflow tabs */}
+            {/* Mobile compact workflow tabs (constant 1px border, zero shift) */}
             <nav aria-label="Mobile workflow" className="flex items-center gap-1 md:hidden">
               {navItems.map((item) => {
                 const active = activeView === item.key;
                 return (
-                  <button
+                  <Button
                     key={item.key}
-                    type="button"
+                    variant="toggle"
+                    size="sm"
+                    active={active}
                     aria-current={active ? "page" : undefined}
                     onClick={() => onSelectView(item.key)}
-                    className={`h-7 rounded-xs px-2 text-xs font-medium ${
-                      active
-                        ? "border-b-2 border-accent-navy bg-surface-2 font-semibold text-accent-navy"
-                        : "text-ink-secondary"
-                    }`}
                   >
                     {item.label.split(" ")[0]}
-                  </button>
+                  </Button>
                 );
               })}
             </nav>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <button
-              type="button"
-              onClick={() => onOpenFieldManual()}
-              className="inline-flex h-7 items-center gap-1.5 rounded-sm border border-stroke-default bg-surface-1 px-2 text-xs font-medium text-accent-navy transition-colors hover:border-stroke-strong hover:bg-surface-2"
-            >
+            <Button size="sm" onClick={() => onOpenFieldManual()}>
               <IconBook className="h-3.5 w-3.5" />
-              <span>Field Manual</span>
-            </button>
+              <span>Open Term Guide</span>
+            </Button>
 
-            {meta ? (
-              <button
-                type="button"
-                onClick={onOpenMethodology}
-                className="tabular-nums inline-flex h-7 items-center gap-1.5 rounded-sm border border-stroke-subtle bg-surface-2 px-2 text-[11px] text-ink-secondary transition-colors hover:border-stroke-default hover:text-ink-primary"
-              >
-                <span>DOL Cutoff: {meta.dataset_max_decision_date}</span>
-                <span aria-hidden="true">·</span>
-                <span className="hidden sm:inline">
-                  {meta.fiscal_quarters_loaded.map(formatQuarterLabel).join(", ")}
-                </span>
-              </button>
-            ) : (
-              <span className="text-[11px] text-ink-muted">Loading snapshot telemetry...</span>
-            )}
+            {/* Fixed-width data cutoff slot prevents horizontal shift when meta loads */}
+            <Button size="sm" onClick={onOpenMethodology} className="min-w-[164px] justify-center">
+              {meta ? (
+                <span className="tabular-nums">Data through {meta.dataset_max_decision_date}</span>
+              ) : (
+                <Skeleton className="h-3.5 w-32" />
+              )}
+            </Button>
 
-            <button
-              type="button"
-              onClick={onOpenCommandPalette}
-              className="inline-flex h-7 items-center gap-1.5 rounded-sm border border-stroke-default bg-surface-1 px-2 text-xs font-medium text-ink-secondary transition-colors hover:border-stroke-strong hover:text-ink-primary"
-            >
+            <Button size="sm" onClick={onOpenCommandPalette}>
               <IconSearch className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Jump</span>
-              <kbd className="tabular-nums text-[10px] text-ink-muted">Cmd+K</kbd>
-            </button>
+              <span>Search</span>
+              <kbd className="tabular-nums hidden text-xs text-ink-muted sm:inline">Cmd+K</kbd>
+            </Button>
           </div>
         </header>
 

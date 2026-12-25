@@ -86,28 +86,26 @@ export function CommandPalette({
   const items: PaletteItem[] = [
     ...manualHits.map((term) => ({
       id: `manual-${term.id}`,
-      group: "Field Manual",
+      group: "Term Guide",
       label: term.title,
       meta: "Definition",
       run: () => {
-        onClose();
         onOpenFieldManual(term.id);
       },
     })),
     ...empHits.map((e) => ({
       id: `emp-${e.legal_entity_id}`,
-      group: "Direct Employers",
+      group: "Company",
       label: e.display_name,
-      meta: `Score ${e.direct_employer_score} · ${e.matched_external_filings} ext`,
+      meta: `${e.matched_external_filings} new`,
       run: () => {
         onSelectEmployer(e.legal_entity_id);
         onNavigateView("triage");
-        onClose();
       },
     })),
     ...geoHits.map((g) => ({
       id: `geo-${g.kind}-${g.value}`,
-      group: "Locations",
+      group: "Location",
       label: g.label,
       meta: `${g.certified_direct_filings.toLocaleString()} filings`,
       run: () => {
@@ -119,82 +117,61 @@ export function CommandPalette({
           onApplyFilterPatch({ state: g.state, q: g.value.split(",")[0] ?? "" });
         }
         onNavigateView("triage");
-        onClose();
       },
     })),
     {
       id: "nav-triage",
-      group: "Views",
-      label: "Go to Find Companies & Direct Contacts",
-      run: () => {
-        onNavigateView("triage");
-        onClose();
-      },
+      group: "View",
+      label: "Go to Find Companies",
+      run: () => onNavigateView("triage"),
     },
     {
       id: "nav-board",
-      group: "Views",
+      group: "View",
       label: "Go to My Outreach Tracker",
-      run: () => {
-        onNavigateView("board");
-        onClose();
-      },
+      run: () => onNavigateView("board"),
     },
     {
       id: "nav-ledger",
-      group: "Views",
+      group: "View",
       label: "Go to All Visa Filings",
-      run: () => {
-        onNavigateView("ledger");
-        onClose();
-      },
+      run: () => onNavigateView("ledger"),
     },
     {
       id: "preset-floor",
-      group: "Quick Filters",
-      label: "Show Entry-Level & Bare-Minimum Pay Filers (Levels I–II)",
+      group: "Filter",
+      label: "Show Entry & Minimum Pay (Levels I-II)",
       run: () => {
         onApplyFilterPatch({ wageLevel: "I,II", sort: "wage_delta_asc", watchlistOnly: false });
         onNavigateView("triage");
-        onClose();
       },
     },
     {
       id: "preset-watchlist",
-      group: "Quick Filters",
-      label: "Show Heavy H-1B & $60k Loophole Watchlist",
+      group: "Filter",
+      label: "Show Watchlist ($60k Exemptions & Violations)",
       run: () => {
         onApplyFilterPatch({ watchlistOnly: true, minScore: "0", intentOnly: false, sort: "exemption_desc" });
         onNavigateView("triage");
-        onClose();
       },
     },
     {
       id: "open-manual",
-      group: "Resources",
-      label: "Open Public Field Manual & Plain-English Glossary (?)",
-      run: () => {
-        onClose();
-        onOpenFieldManual();
-      },
+      group: "Guide",
+      label: "Open Term Guide (?)",
+      run: () => onOpenFieldManual(),
     },
     {
       id: "open-rights",
-      group: "Resources",
-      label: "Open U.S. Worker Rights & Reporting (DOJ IER / DOL WHD)",
-      run: () => {
-        onClose();
-        onOpenWorkerRights();
-      },
+      group: "Guide",
+      label: "Report Violations (DOJ / DOL)",
+      run: () => onOpenWorkerRights(),
     },
     {
       id: "open-method",
-      group: "Resources",
-      label: "Open Data Freshness & Scoring Methodology",
-      run: () => {
-        onClose();
-        onOpenMethodology();
-      },
+      group: "Guide",
+      label: "View Data & Scoring",
+      run: () => onOpenMethodology(),
     },
   ];
 
@@ -204,7 +181,7 @@ export function CommandPalette({
       setActiveIdx((i) => (i + 1) % Math.max(1, items.length));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActiveIdx((i) => (i - 1 + Math.max(1, items.length)) % Math.max(1, items.length));
+      setActiveIdx((i) => (i - 1 + items.length) % Math.max(1, items.length));
     } else if (e.key === "Enter") {
       e.preventDefault();
       items[activeIdx]?.run();
@@ -215,13 +192,13 @@ export function CommandPalette({
     <DialogModal
       open={open}
       onClose={onClose}
-      title="Command Palette"
-      subtitle="Jump to any employer, 5-digit ZIP, state, or workflow"
+      title="Search"
+      subtitle="Jump to any company, 5-digit ZIP, state, or term definition"
       maxWidthClass="max-w-lg"
     >
       <div className="border-b border-stroke-subtle bg-surface-1 p-3">
         <label htmlFor={inputId} className="visually-hidden">
-          Search employers, ZIP codes, states, or commands
+          Search companies, ZIP codes, states, or terms
         </label>
         <div className="relative flex items-center">
           <IconSearch className="pointer-events-none absolute left-2.5 h-4 w-4 text-ink-muted" />
@@ -232,13 +209,13 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Type an employer (e.g. Stripe), ZIP (94105), or state (TX)..."
-            className="h-9 w-full rounded-sm border border-stroke-default bg-surface-1 pl-9 pr-3 text-xs text-ink-primary placeholder:text-ink-muted"
+            placeholder="Company, ZIP (94105), state (TX), or term (60k)..."
+            className="h-8 w-full rounded-sm border border-stroke-default bg-surface-1 pl-9 pr-3 text-xs text-ink-primary placeholder:text-ink-muted"
           />
         </div>
       </div>
 
-      <ul role="listbox" aria-label="Command results" className="divide-y divide-stroke-subtle py-1 text-xs">
+      <ul role="listbox" aria-label="Search results" className="divide-y divide-stroke-subtle py-1 text-xs">
         {items.map((item, idx) => (
           <li key={item.id} role="option" aria-selected={idx === activeIdx}>
             <button
@@ -249,13 +226,11 @@ export function CommandPalette({
                 idx === activeIdx ? "bg-surface-2 text-ink-primary" : "text-ink-secondary"
               }`}
             >
-              <div className="min-w-0">
-                <span className="mr-2 text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
-                  {item.group}
-                </span>
-                <span className="font-medium text-ink-primary">{item.label}</span>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-xs text-ink-muted">{item.group}</span>
+                <span className="truncate font-medium text-ink-primary">{item.label}</span>
               </div>
-              {item.meta && <span className="tabular-nums shrink-0 text-[11px] text-ink-muted">{item.meta}</span>}
+              {item.meta && <span className="tabular-nums shrink-0 text-xs text-ink-muted">{item.meta}</span>}
             </button>
           </li>
         ))}

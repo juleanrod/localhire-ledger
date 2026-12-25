@@ -98,9 +98,10 @@ def test_employer_dossier_and_404(client: TestClient) -> None:
     assert dossier["legal_entity_id"] == top_id
     assert dossier["direct_employer_score"] >= 70
     assert dossier["careers_links"]["official_careers_search_url"].startswith("https://")
-    assert dossier["local_talent_brief"]["estimated_fee_savings_range_usd"] == "$5,000-$15,000+"
     assert dossier["local_talent_brief"]["email_subject"]
     assert dossier["local_talent_brief"]["email_body"]
+    assert "$5,000" not in dossier["local_talent_brief"]["email_body"]
+    assert "\u2014" not in dossier["local_talent_brief"]["email_subject"]
     assert dossier["poc_email"] is not None
     assert len(dossier["recent_filings"]) > 0
     _assert_no_pii_keys(dossier)

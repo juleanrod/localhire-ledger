@@ -139,7 +139,6 @@ class LocalTalentBriefData(BaseModel):
     prevailing_wage_usd: float | None = None
     pw_wage_level: str
     wage_floor_delta_usd: float | None = None
-    estimated_fee_savings_range_usd: str = "$5,000-$15,000+"
     email_subject: str
     email_body: str
     key_advantages: list[str]

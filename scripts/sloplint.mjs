@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency Anti-AI-Slop Static Quality Gate (sloplint)
- * Enforces Tier 1 Floor Gates (F01-F10) and Tier 2 Reflex Gates (R01-R04)
- * from docs/05-frontend-ui-standards.md.
+ * Enforces Tier 1 Floor Gates (F01-F10) and Tier 2 Reflex Gates (R01-R07).
  *
  * Usage: node scripts/sloplint.mjs <srcDir> [--strict]
  */
@@ -131,12 +130,17 @@ if (!indexCssPath) {
 }
 
 const slopPaletteRe = /\b(?:bg|text|border|ring|from|to|via)-(?:indigo|violet|purple|fuchsia)-\d{2,3}\b/;
-const gradientRe = /\bbg-gradient-to-[a-z]+\b|linear-gradient\(/;
+const gradientOrGlowRe = /\bbg-gradient-to-[a-z]+\b|(?:linear|radial|conic)-gradient\(|\bbackdrop-blur\b|\bdrop-shadow-|\bshadow-(?:md|lg|xl|2xl)\b/;
 const transitionAllRe = /\btransition-all\b|transition\s*:\s*all\b/;
 const overflowHackRe = /\b100vw\b|w-screen\b/;
-const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+const emojiRe = /\p{Extended_Pictographic}/u;
+const fakeLiveDotRe = /\banimate-ping\b/;
 const puffyRadiusRe = /\brounded-(?:xl|2xl|3xl)\b/;
+const eyebrowRe = /\buppercase\b[^\n"']*\btracking-(?:wide|wider|widest)\b|\btracking-(?:wide|wider|widest)\b[^\n"']*\buppercase\b/;
 const rawSelectRe = /<select\b/;
+const coloredLeftBorderRe = /\bborder-l-(?:2|4|8)\b|\bborder-l-(?:accent|signal|tint)-[a-z-]+\b/;
+const extraFontSizeRe = /\btext-\[\d+px\]|\btext-(?:lg|xl|2xl|3xl|4xl)\b/;
+const unusualCharsRe = /[\u00B7\u2013\u2014\u2018-\u201D\u2022\u2190-\u21FF\u2318]|&(?:ldquo|rdquo|mdash|ndash|middot);/;
 const rawHexInTsxRe = /#[0-9a-fA-F]{6}\b/;
 const fakeKpiRe = /\b(?:Lorem ipsum|TODO_KPI|FAKE_METRIC)\b/i;
 
@@ -155,8 +159,8 @@ for (const file of allFiles) {
   if (isTsx && rawHexInTsxRe.test(content)) {
     addFail("F01", file, "Hardcoded hex color literal detected inside .tsx; route colors through CSS tokens.");
   }
-  if (gradientRe.test(content)) {
-    addFail("F03", file, "Banned gradient utility or linear-gradient() detected.");
+  if (gradientOrGlowRe.test(content)) {
+    addFail("F03", file, "Banned gradient, backdrop-blur, or heavy shadow/glow detected.");
   }
   if (transitionAllRe.test(content)) {
     addFail("F04", file, "Banned transition-all / transition: all detected; name exact properties.");
@@ -167,17 +171,29 @@ for (const file of allFiles) {
   if (emojiRe.test(content)) {
     addFail("F08", file, "Decorative emoji detected in source; use geometric SVG icons.");
   }
+  if (fakeLiveDotRe.test(content)) {
+    addFail("F08", file, "Fake live pulsing dot (animate-ping) detected.");
+  }
   if (isTsx && fakeKpiRe.test(content)) {
     addFail("F09", file, "Placeholder KPI or Lorem ipsum detected.");
   }
   if (puffyRadiusRe.test(content)) {
     addReflex("R01", file, "Puffy consumer radius (rounded-xl/2xl/3xl) detected; stay within 2px-6px.");
   }
+  if (isTsx && eyebrowRe.test(content)) {
+    addReflex("R03", file, "Uppercase tracked eyebrow label detected; use sentence-case SectionHeader.");
+  }
   if (isTsx && rawSelectRe.test(content)) {
     addReflex("R04", file, "Raw <select> element detected; use TopLayerSelect (popover='manual').");
   }
-  if (isTsx && /tracking-widest[\s\S]{0,120}<h1\b/.test(content)) {
-    addReflex("R03", file, "Decorative uppercase marketing eyebrow detected directly above <h1>.");
+  if (coloredLeftBorderRe.test(content)) {
+    addReflex("R05", file, "Colored or thick left accent border detected; use flat full-perimeter surfaces.");
+  }
+  if (isTsx && extraFontSizeRe.test(content)) {
+    addReflex("R06", file, "Font size outside strict 3-size scale (text-xs, text-sm, text-base) detected.");
+  }
+  if (unusualCharsRe.test(content)) {
+    addReflex("R07", file, "Unusual punctuation/symbol character detected; use plain ASCII and layout gaps.");
   }
 
   if (content.includes("<search")) sawSearchLandmark = true;

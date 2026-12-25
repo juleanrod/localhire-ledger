@@ -1,6 +1,6 @@
 /**
  * Plain-English Universe of Discourse (FE-UX-2 / FR-UI-01).
- * Translates every backend DOL enum into clear, everyday language for American job seekers.
+ * Maps backend DOL enums to clear, plain-ASCII labels for American job seekers.
  */
 
 import type { IntentTier, OutreachStage, ScoreBand, WageLevel } from "./types";
@@ -8,13 +8,13 @@ import type { IntentTier, OutreachStage, ScoreBand, WageLevel } from "./types";
 export const SCORE_BAND_LABELS: Record<ScoreBand, string> = {
   DIRECT: "Direct Employer",
   MIXED: "Consulting / Mixed",
-  STAFFING: "3rd-Party Staffing / Body Shop",
+  STAFFING: "3rd-Party Staffing",
 };
 
 export const INTENT_TIER_LABELS: Record<IntentTier, string> = {
-  HIGH: "Actively Filing New H-1B Jobs",
-  MEDIUM: "Recent New / Transfer Filing",
-  LOW: "Visa Renewal Only (Existing Staff)",
+  HIGH: "New / Transfer Filing",
+  MEDIUM: "Recent New / Transfer",
+  LOW: "Visa Renewal Only",
   EXCLUDED: "Withdrawn or Denied",
 };
 
@@ -26,10 +26,10 @@ export const CASE_STATUS_LABELS: Record<string, string> = {
 };
 
 export const WAGE_LEVEL_LABELS: Record<WageLevel, string> = {
-  I: "Level I · Entry Pay (17th Pct)",
-  II: "Level II · Junior Pay (34th Pct)",
-  III: "Level III · Mid-Level Pay (50th Pct)",
-  IV: "Level IV · Senior Pay (67th Pct)",
+  I: "Level I (Entry, 17th pct)",
+  II: "Level II (Junior, 34th pct)",
+  III: "Level III (Mid, 50th pct)",
+  IV: "Level IV (Senior, 67th pct)",
   UNSPECIFIED: "Pay Tier Not Listed",
 };
 
@@ -38,16 +38,16 @@ export const WAGE_LEVEL_SHORT: Record<WageLevel, string> = {
   II: "Level II (Junior)",
   III: "Level III (Mid)",
   IV: "Level IV (Senior)",
-  UNSPECIFIED: "Unlisted",
+  UNSPECIFIED: "Not listed",
 };
 
 export const WATCHLIST_TAG_LABELS: Record<string, string> = {
-  PAYS_BARE_MINIMUM: "Pays Bare Legal Minimum",
-  HEAVY_ENTRY_LEVEL_VISAS: "50%+ Entry/Junior Visa Pay",
-  H1B_DEPENDENT_WORKFORCE: "H-1B Dependent (>15% of Staff)",
-  USES_60K_RECRUITMENT_LOOPHOLE: "Used $60k Recruitment Exemption",
+  PAYS_BARE_MINIMUM: "Pays Legal Minimum",
+  HEAVY_ENTRY_LEVEL_VISAS: "50%+ Entry/Junior Pay",
+  H1B_DEPENDENT_WORKFORCE: "H-1B Dependent (>15%)",
+  USES_60K_RECRUITMENT_LOOPHOLE: "Used $60k Exemption",
   WILLFUL_VIOLATOR: "DOL Willful Violator",
-  THIRD_PARTY_STAFFING: "3rd-Party Staffing Agency",
+  THIRD_PARTY_STAFFING: "3rd-Party Staffing",
 };
 
 export const SCORE_FACTOR_LABELS: Record<string, string> = {
@@ -56,12 +56,12 @@ export const SCORE_FACTOR_LABELS: Record<string, string> = {
   H1B_DEPENDENT_RATIO: "Workforce exceeds federal 15% H-1B-dependent threshold",
   WILLFUL_VIOLATOR_FLAG: "Cited by DOL as an H-1B Willful Violator",
   IT_SERVICES_MULTISTATE_DISPERSION: "IT consulting firm filing across 15+ states",
-  OUTSOURCING_VENDOR_PATTERN: "Known outsourcing or staffing company pattern",
+  OUTSOURCING_VENDOR_PATTERN: "Matches outsourcing or staffing vendor pattern",
 };
 
 export const OUTREACH_STAGE_LABELS: Record<OutreachStage, string> = {
   saved: "Saved",
-  applied: "Emailed / Applied",
+  applied: "Applied",
   interviewing: "Interviewing",
   outcome: "Outcome",
 };
@@ -70,7 +70,7 @@ export const OUTREACH_STAGES: OutreachStage[] = ["saved", "applied", "interviewi
 
 export const VIEW_TITLES = {
   triage: {
-    heading: "Find Companies & Direct Contacts",
+    heading: "Find Companies",
     docTitle: "Find Companies | LocalHire Ledger",
     navLabel: "Find Companies",
   },
@@ -141,25 +141,25 @@ export const SOC_OPTIONS = [
 
 export const WAGE_LEVEL_FILTER_OPTIONS = [
   { value: "", label: "All Pay Tiers" },
-  { value: "I,II", label: "Entry & Junior Pay Only (Levels I–II)" },
-  { value: "I", label: "Level I · Entry Pay Only" },
-  { value: "II", label: "Level II · Junior Pay Only" },
-  { value: "III", label: "Level III · Mid-Level Pay" },
-  { value: "IV", label: "Level IV · Senior Pay" },
+  { value: "I,II", label: "Entry & Junior (Levels I-II)" },
+  { value: "I", label: "Level I (Entry)" },
+  { value: "II", label: "Level II (Junior)" },
+  { value: "III", label: "Level III (Mid-Level)" },
+  { value: "IV", label: "Level IV (Senior)" },
 ];
 
 export const SCORE_TIER_OPTIONS = [
-  { value: "70", label: "Direct Employers Only (Hide Staffing)" },
-  { value: "40", label: "Direct + Consulting Firms" },
-  { value: "0", label: "Show All (Include Body Shops)" },
+  { value: "70", label: "Direct Employers (70+)" },
+  { value: "40", label: "Direct + Consulting (40+)" },
+  { value: "0", label: "All Companies" },
 ];
 
 export const SORT_OPTIONS = [
-  { value: "intent_desc", label: "Sort: Most New Visa Jobs" },
-  { value: "wage_delta_asc", label: "Sort: Closest to Minimum Wage Floor" },
-  { value: "exemption_desc", label: "Sort: Most $60k Exemptions Used" },
-  { value: "wage_desc", label: "Sort: Highest Offered Pay" },
-  { value: "score_desc", label: "Sort: Highest Direct-Hire Score" },
+  { value: "intent_desc", label: "Most New Visa Jobs" },
+  { value: "wage_delta_asc", label: "Closest to Legal Minimum" },
+  { value: "exemption_desc", label: "Most $60k Exemptions" },
+  { value: "wage_desc", label: "Highest Offered Pay" },
+  { value: "score_desc", label: "Highest Direct Score" },
 ];
 
 export const CASE_STATUS_FILTER_OPTIONS = [
@@ -180,7 +180,7 @@ export function formatCaseStatus(status: string): string {
 }
 
 export function formatWageLevel(level: WageLevel, compact = false): string {
-  if (compact) return WAGE_LEVEL_SHORT[level] ?? "Unlisted";
+  if (compact) return WAGE_LEVEL_SHORT[level] ?? "Not listed";
   return WAGE_LEVEL_LABELS[level] ?? "Pay Tier Not Listed";
 }
 
@@ -193,7 +193,7 @@ export function formatScoreFactor(code: string): string {
 }
 
 export function formatUsd(amount: number | null | undefined): string {
-  if (amount == null || Number.isNaN(amount)) return "--";
+  if (amount == null || Number.isNaN(amount)) return "Not listed";
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
@@ -202,14 +202,14 @@ export function formatUsd(amount: number | null | undefined): string {
 }
 
 export function formatWageDelta(delta: number | null | undefined): string {
-  if (delta == null || Number.isNaN(delta)) return "--";
-  if (Math.abs(delta) < 1) return "$0 over legal min";
+  if (delta == null || Number.isNaN(delta)) return "Not listed";
+  if (Math.abs(delta) < 1) return "$0 over min";
   const prefix = delta > 0 ? "+" : "-";
   return `${prefix}${formatUsd(Math.abs(delta))} over min`;
 }
 
 export function formatPercent(ratio: number | null | undefined): string {
-  if (ratio == null || Number.isNaN(ratio)) return "--";
+  if (ratio == null || Number.isNaN(ratio)) return "N/A";
   return `${Math.round(ratio * 100)}%`;
 }
 

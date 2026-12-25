@@ -1,4 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
+import { FilterBar } from "../components/FilterBar";
+import { Button, buttonStyles } from "../components/primitives/Button";
+import { IconDownload } from "../components/primitives/Icons";
+import { useAnnouncer } from "../components/primitives/LiveAnnouncer";
+import { PaginationBar } from "../components/primitives/PaginationBar";
+import { StickyDataTable, type TableColumn } from "../components/primitives/StickyDataTable";
 import { buildFilingsCsvUrl, fetchFilings } from "../lib/api";
 import {
   formatCaseStatus,
@@ -10,10 +16,6 @@ import {
 } from "../lib/discourse";
 import type { ManualTermId } from "../lib/fieldManual";
 import type { FilingItem, FilterState } from "../lib/types";
-import { FilterBar } from "../components/FilterBar";
-import { IconDownload } from "../components/primitives/Icons";
-import { useAnnouncer } from "../components/primitives/LiveAnnouncer";
-import { StickyDataTable, type TableColumn } from "../components/primitives/StickyDataTable";
 
 interface FilingLedgerProps {
   filters: FilterState;
@@ -81,7 +83,7 @@ export function FilingLedger({
       sortKey === key && sortDir === "ascending" ? "descending" : "ascending";
     setSortKey(key);
     setSortDir(nextDir);
-    announce(`Sorted filing ledger by ${key}, ${nextDir}.`);
+    announce(`Sorted filings by ${key}, ${nextDir}.`);
   };
 
   const sortedItems = useMemo(() => {
@@ -119,14 +121,14 @@ export function FilingLedger({
           >
             {row.employer_name}
           </button>
-          <details className="mt-0.5 text-[11px] font-normal text-ink-muted">
+          <details className="mt-0.5 text-xs font-normal text-ink-muted">
             <summary className="tabular-nums cursor-pointer select-none hover:text-ink-primary">
               {row.case_number}
             </summary>
-            <div className="mt-1 space-y-0.5 rounded-xs border border-stroke-subtle bg-surface-2 p-2 text-[11px] text-ink-secondary">
+            <div className="mt-1 space-y-0.5 rounded-xs border border-stroke-subtle bg-surface-2 p-2 text-xs text-ink-secondary">
               <div>Status: {formatCaseStatus(row.case_status)}</div>
-              <div>Filing Type: {formatIntentTier(row.intent_tier)}</div>
-              {row.worksite_address && <div>Worksite Street: {row.worksite_address}</div>}
+              <div>Type: {formatIntentTier(row.intent_tier)}</div>
+              {row.worksite_address && <div>Worksite: {row.worksite_address}</div>}
               {row.poc_name && (
                 <div>
                   Contact: {row.poc_name} {row.poc_title ? `(${row.poc_title})` : ""}
@@ -134,13 +136,13 @@ export function FilingLedger({
               )}
               {row.poc_phone && <div className="tabular-nums">Phone: {row.poc_phone}</div>}
               {row.uses_60k_exemption && (
-                <div className="font-semibold text-signal-warning">Claimed $60k / Master&apos;s recruitment exemption</div>
+                <div className="font-semibold text-signal-warning">Claimed $60k / Master&apos;s exemption</div>
               )}
               <div>
                 SOC: <span className="tabular-nums">{row.soc_code}</span> ({row.soc_title})
               </div>
               <div className="tabular-nums">
-                Received {row.received_date} · Start {row.begin_date}
+                Received {row.received_date}, Start {row.begin_date}
               </div>
               {row.source_quarter && <div>Source: {formatQuarterLabel(row.source_quarter)}</div>}
             </div>
@@ -160,17 +162,15 @@ export function FilingLedger({
         row.poc_email ? (
           <div className="max-w-[210px]">
             <a
-              href={`mailto:${encodeURIComponent(row.poc_email)}?subject=${encodeURIComponent(`Local U.S. Applicant — ${row.job_title ?? "Role"} (${row.worksite_city ?? ""}, ${row.worksite_state ?? ""})`)}`}
-              className="block truncate font-mono text-[11px] text-accent-navy hover:underline"
+              href={`mailto:${encodeURIComponent(row.poc_email)}?subject=${encodeURIComponent(`Local U.S. Applicant - ${row.job_title ?? "Role"} (${row.worksite_city ?? ""}, ${row.worksite_state ?? ""})`)}`}
+              className="block truncate font-mono text-xs text-accent-navy hover:underline"
             >
               {row.poc_email}
             </a>
-            <span className={`text-[10px] ${row.poc_email_is_direct ? "text-signal-positive" : "text-signal-warning"}`}>
-              {row.poc_email_is_direct ? "Direct Company" : "Outside Law Firm"}
-            </span>
+            {!row.poc_email_is_direct && <span className="text-xs text-signal-warning">Law firm email</span>}
           </div>
         ) : (
-          <span className="text-ink-muted">--</span>
+          <span className="text-ink-muted">Not listed</span>
         ),
     },
     {
@@ -213,6 +213,8 @@ export function FilingLedger({
     },
   ];
 
+  const caption = `${total.toLocaleString()} filings (showing ${total > 0 ? offset + 1 : 0}-${Math.min(offset + PAGE_SIZE, total)})`;
+
   return (
     <div className="flex flex-col">
       <FilterBar
@@ -222,13 +224,9 @@ export function FilingLedger({
         mode="ledger"
         onOpenFieldManual={onOpenFieldManual}
         trailingSlot={
-          <a
-            href={buildFilingsCsvUrl(filters)}
-            download
-            className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-stroke-default bg-surface-1 px-2.5 text-xs font-medium text-ink-primary transition-colors hover:border-stroke-strong hover:bg-surface-2"
-          >
+          <a href={buildFilingsCsvUrl(filters)} download className={buttonStyles({ variant: "secondary", size: "sm" })}>
             <IconDownload />
-            <span>Export CSV</span>
+            <span>Download CSV</span>
           </a>
         }
       />
@@ -236,14 +234,10 @@ export function FilingLedger({
       <div className="space-y-3 p-4">
         {filters.employerId && (
           <div className="flex items-center justify-between rounded-sm border border-stroke-subtle bg-tint-navy px-3 py-2 text-xs text-accent-navy">
-            <span>Filtered to single employer entity ID: {filters.employerId}</span>
-            <button
-              type="button"
-              onClick={() => onChangeFilters({ employerId: "" })}
-              className="font-semibold underline hover:text-ink-primary"
-            >
-              Clear Employer Filter
-            </button>
+            <span>Filtered to selected company</span>
+            <Button size="sm" onClick={() => onChangeFilters({ employerId: "" })}>
+              Show All Companies
+            </Button>
           </div>
         )}
 
@@ -254,45 +248,25 @@ export function FilingLedger({
         )}
 
         <StickyDataTable
-          caption={
-            loading
-              ? "Loading DOL LCA filings ledger..."
-              : `DOL LCA Filings Ledger — ${total.toLocaleString()} matching records (showing ${
-                  total > 0 ? offset + 1 : 0
-                }–${Math.min(offset + PAGE_SIZE, total)})`
-          }
+          caption={caption}
           columns={columns}
           rows={sortedItems}
           rowKey={(r) => r.case_number}
+          loading={loading}
           sortKey={sortKey}
           sortDir={sortDir}
           onSort={handleSort}
-          emptyMessage="No DOL filings match the current filter criteria."
+          onRowClick={(row) => onSelectEmployerInTriage(row.legal_entity_id)}
+          emptyMessage="No filings match these filters."
         />
 
-        <div className="flex items-center justify-between text-xs">
-          <span className="tabular-nums text-ink-muted">
-            Page {Math.floor(offset / PAGE_SIZE) + 1} of {Math.max(1, Math.ceil(total / PAGE_SIZE))}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={offset === 0}
-              onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
-              className="inline-flex h-8 items-center rounded-sm border border-stroke-default bg-surface-1 px-3 font-medium text-ink-primary transition-colors hover:border-stroke-strong disabled:opacity-40"
-            >
-              Previous
-            </button>
-            <button
-              type="button"
-              disabled={offset + PAGE_SIZE >= total}
-              onClick={() => setOffset((o) => o + PAGE_SIZE)}
-              className="inline-flex h-8 items-center rounded-sm border border-stroke-default bg-surface-1 px-3 font-medium text-ink-primary transition-colors hover:border-stroke-strong disabled:opacity-40"
-            >
-              Next
-            </button>
-          </div>
-        </div>
+        <PaginationBar
+          offset={offset}
+          pageSize={PAGE_SIZE}
+          total={total}
+          onPrevious={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
+          onNext={() => setOffset((o) => o + PAGE_SIZE)}
+        />
       </div>
     </div>
   );

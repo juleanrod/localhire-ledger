@@ -11,6 +11,7 @@ import {
 } from "../lib/discourse";
 import type { ManualTermId } from "../lib/fieldManual";
 import type { FilterState, GeoSuggestion } from "../lib/types";
+import { Button } from "./primitives/Button";
 import { IconBook, IconSearch } from "./primitives/Icons";
 import { TopLayerSelect } from "./primitives/TopLayerSelect";
 
@@ -84,12 +85,14 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
     filters.caseStatus !== "CERTIFIED";
 
   return (
-    <search aria-label="Search and filter companies filing H-1B visas" className="border-b border-stroke-subtle bg-surface-2 px-4 py-2.5">
-      {/* Row 1: Plain-English 1-Click Focus Modes (h-7 horizon) */}
+    <search aria-label="Search and filter companies" className="border-b border-stroke-subtle bg-surface-2 px-4 py-2.5">
+      {/* Row 1: Focus mode toggles + permanent action slots (zero layout shift) */}
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="Quick focus modes" className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
+          <Button
+            variant="toggle"
+            size="sm"
+            active={activePreset === "direct"}
             aria-pressed={activePreset === "direct"}
             onClick={() =>
               onChange({
@@ -100,17 +103,14 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
                 sort: "intent_desc",
               })
             }
-            className={`inline-flex h-7 items-center rounded-sm border px-2.5 text-xs font-medium transition-colors ${
-              activePreset === "direct"
-                ? "border-accent-navy bg-surface-1 font-semibold text-accent-navy border-b-2"
-                : "border-stroke-subtle bg-surface-2 text-ink-secondary hover:bg-surface-1 hover:text-ink-primary"
-            }`}
           >
-            Direct Companies Hiring
-          </button>
+            Show Direct Employers
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="toggle"
+            size="sm"
+            active={activePreset === "low_pay"}
             aria-pressed={activePreset === "low_pay"}
             onClick={() =>
               onChange({
@@ -121,17 +121,14 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
                 sort: "wage_delta_asc",
               })
             }
-            className={`inline-flex h-7 items-center rounded-sm border px-2.5 text-xs font-medium transition-colors ${
-              activePreset === "low_pay"
-                ? "border-accent-navy bg-surface-1 font-semibold text-accent-navy border-b-2"
-                : "border-stroke-subtle bg-surface-2 text-ink-secondary hover:bg-surface-1 hover:text-ink-primary"
-            }`}
           >
-            Entry-Level &amp; Bare-Minimum Pay
-          </button>
+            Show Entry &amp; Minimum Pay
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="toggle"
+            size="sm"
+            active={activePreset === "watchlist"}
             aria-pressed={activePreset === "watchlist"}
             onClick={() =>
               onChange({
@@ -142,26 +139,20 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
                 sort: "exemption_desc",
               })
             }
-            className={`inline-flex h-7 items-center rounded-sm border px-2.5 text-xs font-medium transition-colors ${
-              activePreset === "watchlist"
-                ? "border-signal-critical bg-tint-critical font-semibold text-signal-critical border-b-2"
-                : "border-stroke-subtle bg-surface-2 text-ink-secondary hover:bg-surface-1 hover:text-ink-primary"
-            }`}
           >
-            Heavy H-1B &amp; Loophole Watchlist
-          </button>
+            Show Watchlist
+          </Button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={!hasActiveFilters} onClick={onReset}>
+            Reset Filters
+          </Button>
           {onOpenFieldManual && (
-            <button
-              type="button"
-              onClick={() => onOpenFieldManual()}
-              className="inline-flex h-7 items-center gap-1.5 rounded-sm border border-stroke-subtle bg-surface-1 px-2.5 text-xs font-medium text-accent-navy transition-colors hover:border-stroke-strong hover:bg-surface-3"
-            >
+            <Button size="sm" onClick={() => onOpenFieldManual()}>
               <IconBook className="h-3.5 w-3.5" />
-              <span>Term Guide</span>
-            </button>
+              <span>Explain Terms</span>
+            </Button>
           )}
           {trailingSlot}
         </div>
@@ -230,7 +221,7 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
                   className="flex cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-ink-secondary hover:bg-surface-2 hover:text-ink-primary"
                 >
                   <span className="truncate">{s.label}</span>
-                  <span className="tabular-nums text-[11px] text-ink-muted">{s.certified_direct_filings}</span>
+                  <span className="tabular-nums text-xs text-ink-muted">{s.certified_direct_filings}</span>
                 </li>
               ))}
             </ul>
@@ -267,7 +258,7 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
           value={filters.minScore}
           options={SCORE_TIER_OPTIONS}
           onChange={(minScore) => onChange({ minScore })}
-          minWidthClass="min-w-[172px]"
+          minWidthClass="min-w-[164px]"
         />
 
         {mode === "triage" ? (
@@ -276,7 +267,7 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
             value={filters.sort}
             options={SORT_OPTIONS}
             onChange={(sort) => onChange({ sort: sort as FilterState["sort"] })}
-            minWidthClass="min-w-[176px]"
+            minWidthClass="min-w-[168px]"
           />
         ) : (
           <TopLayerSelect
@@ -284,7 +275,7 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
             value={filters.caseStatus}
             options={CASE_STATUS_FILTER_OPTIONS}
             onChange={(caseStatus) => onChange({ caseStatus: caseStatus as FilterState["caseStatus"] })}
-            minWidthClass="min-w-[168px]"
+            minWidthClass="min-w-[164px]"
           />
         )}
 
@@ -297,7 +288,7 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
             className="h-3.5 w-3.5 accent-accent-navy"
           />
           <label htmlFor={directEmailId} className="cursor-pointer select-none text-xs font-medium text-ink-secondary">
-            Direct Company Email Only
+            Direct Email Only
           </label>
         </div>
 
@@ -313,16 +304,6 @@ export function FilterBar({ filters, onChange, onReset, mode, onOpenFieldManual,
             Hide Visa Renewals
           </label>
         </div>
-
-        {hasActiveFilters && (
-          <button
-            type="button"
-            onClick={onReset}
-            className="inline-flex h-8 items-center rounded-sm border border-stroke-default bg-surface-1 px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-stroke-strong hover:text-ink-primary"
-          >
-            Reset
-          </button>
-        )}
       </div>
     </search>
   );
