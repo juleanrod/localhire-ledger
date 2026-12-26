@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 import uvicorn
 
-from backend.config import MANIFEST_PATH, PROC_DIR, RAW_DIR, SNAPSHOTS_DIR
+from backend.config import MANIFEST_PATH, PROC_DIR, RAW_DIR, ROOT_DIR, SNAPSHOTS_DIR
+from backend.export.cloudflare_bundle import (
+    export_cloudflare_bundle,
+    resolve_or_create_d1_database,
+    sync_d1_http,
+)
 from backend.ingestion.calamine_stream import stream_xlsx_to_staging_parquet
 from backend.ingestion.manifest import check_and_sync_manifest
 from backend.scoring.build_snapshot import build_serving_snapshot
@@ -79,6 +85,36 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_cloudflare(args: argparse.Namespace) -> int:
+    summary = export_cloudflare_bundle(
+        snapshots_dir=SNAPSHOTS_DIR,
+        out_assets_dir=Path(args.out_dir),
+        frontend_dist_dir=Path(args.frontend_dist) if args.frontend_dist else None,
+        archive_path=Path(args.archive) if args.archive else None,
+    )
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def cmd_sync_d1(args: argparse.Namespace) -> int:
+    account_id = args.account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+    database_id = args.database_id or os.environ.get("CLOUDFLARE_D1_DATABASE_ID", "")
+    api_token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
+    if not account_id or not api_token:
+        raise RuntimeError("CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN must be set.")
+    if not database_id:
+        database_id = resolve_or_create_d1_database(account_id, args.database_name, api_token)
+    summary = sync_d1_http(
+        account_id=account_id,
+        database_id=database_id,
+        api_token=api_token,
+        snapshots_dir=SNAPSHOTS_DIR,
+        max_writes=args.max_writes,
+    )
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="localhire", description="LocalHire Ledger backend CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -99,6 +135,19 @@ def main() -> int:
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--reload", action="store_true")
     p_serve.set_defaults(func=cmd_serve)
+
+    p_cf = sub.add_parser("export-cloudflare", help="Export PII-free static asset shards for Cloudflare Workers")
+    p_cf.add_argument("--out-dir", default=str(ROOT_DIR / ".cloudflare-assets"))
+    p_cf.add_argument("--frontend-dist", default=str(ROOT_DIR / "frontend" / "dist"))
+    p_cf.add_argument("--archive", default=None, help="Optional .tar.gz path for _data shards release asset")
+    p_cf.set_defaults(func=cmd_export_cloudflare)
+
+    p_d1 = sub.add_parser("sync-d1", help="Quota-safe incremental sync of active snapshot into Cloudflare D1")
+    p_d1.add_argument("--account-id", default=None)
+    p_d1.add_argument("--database-id", default=None)
+    p_d1.add_argument("--database-name", default="localhire-db")
+    p_d1.add_argument("--max-writes", type=int, default=88_000)
+    p_d1.set_defaults(func=cmd_sync_d1)
 
     args = parser.parse_args()
     return int(args.func(args))

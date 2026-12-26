@@ -1,0 +1,88 @@
+name: DataOps — Scheduled DOL LCA Sync & Quota-Safe D1 Seed
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "Force rebuilding snapshot even if DOL ETags are unchanged"
+        required: false
+        default: "false"
+      max_d1_writes:
+        description: "Daily D1 rows_written budget (Free Tier hard cap is 100000)"
+        required: false
+        default: "88000"
+
+concurrency:
+  group: dol-data-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync-dol-data:
+    name: Check DOL Releases, Compile Shards & Sync D1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python backend dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Check DOL OFLC portal & download changed quarterly files
+        env:
+          LOCALHIRE_ENTITY_SALT: ${{ secrets.LOCALHIRE_ENTITY_SALT }}
+        run: |
+          python scripts/download_federal_data.py
+          python -m backend.cli sync --trailing-fys 2 --latest-quarter-only
+
+      - name: Compile PII-guarded Parquet snapshot & verify tests
+        env:
+          LOCALHIRE_ENTITY_SALT: ${{ secrets.LOCALHIRE_ENTITY_SALT }}
+        run: |
+          python -m backend.cli build-snapshot
+          pytest -v
+
+      - name: Export gzipped Cloudflare shards & update data-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m backend.cli export-cloudflare \
+            --out-dir .cloudflare-assets \
+            --frontend-dist "" \
+            --archive cloudflare-data-shards.tar.gz
+
+          if gh release view data-latest >/dev/null 2>&1; then
+            gh release upload data-latest cloudflare-data-shards.tar.gz --clobber
+          else
+            gh release create data-latest cloudflare-data-shards.tar.gz \
+              --title "Latest Public Data Shards" \
+              --notes "Automated PII-verified DOL LCA serving shards for Cloudflare Workers Static Assets."
+          fi
+
+      - name: Quota-safe incremental sync to Cloudflare D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MAX_D1_WRITES: ${{ inputs.max_d1_writes || '88000' }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "CLOUDFLARE_API_TOKEN not set; published data-latest release shards and skipped remote D1 sync." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python -m backend.cli sync-d1 --database-name localhire-db --max-writes "$MAX_D1_WRITES" | tee /tmp/d1_sync.json
+          {
+            echo "### DOL DataOps & Cloudflare D1 Sync"
+            echo '```json'
+            cat /tmp/d1_sync.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

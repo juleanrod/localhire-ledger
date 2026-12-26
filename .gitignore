@@ -31,12 +31,18 @@ __pycache__/
 htmlcov/
 *.duckdb
 *.duckdb.wal
+!migrations/*.sql
 
-# Frontend dependencies, build output, and logs
+# Frontend & Worker dependencies, build output, Cloudflare local state, and logs
+/node_modules/
 node_modules/
 frontend/node_modules/
 dist/
 frontend/dist/
+.wrangler/
+.cloudflare-assets/
+.dev.vars
+cloudflare-data-shards.tar.gz
 *.tsbuildinfo
 *.log
 .pnpm-debug.log*

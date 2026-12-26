@@ -4,9 +4,11 @@ Public, zero-login civic labor transparency platform built from U.S. Department 
 
 ## Repository Layout
 
-- `backend/` — Python 3.12 ingestion (`python-calamine` streaming Parquet), FEIN-hashed entity resolution, transparent `0–100` Direct-Employer scoring, PII/FEIN publication guard, and FastAPI + in-memory DuckDB read-only API (`backend/tests/`).
+- `backend/` — Python 3.12 ingestion (`python-calamine` streaming Parquet), FEIN-hashed entity resolution, transparent `0–100` Direct-Employer scoring, PII/FEIN publication guard, Cloudflare shard/D1 exporter (`backend/export/`), and FastAPI + in-memory DuckDB read-only API (`backend/tests/`).
+- `worker/` — Cloudflare Workers TypeScript (`Hono`) edge API serving `/api/v1/*` on the same origin as the React SPA via Cloudflare D1 + Workers Static Assets (`wrangler.jsonc`, `migrations/0001_init.sql`).
 - `frontend/` — Vite + React 19 + TypeScript (strict) + Tailwind CSS v4 Light-Only Civic Data Ledger UI with native `<dialog>`, top-layer `popover="manual"` `<Select>`, sticky container-query tables, browser-local Outreach Tracker, and interactive Public Field Manual.
 - `scripts/` — Federal dataset discovery/downloader (`download_federal_data.py`), empirical profiler (`profile_dol_data.py`), and anti-slop static quality gate (`sloplint.mjs`).
+- `.github/workflows/` — Automated CI/CD (`ci-cd.yml`) and scheduled daily DOL DataOps + quota-safe D1 sync (`dol-data-sync.yml`).
 - `docs/` — Executive summary, PRD, functional requirements, bottom-up architecture plan, and frontend UI engineering standards.
 
 > **Note:** Raw DOL disclosure spreadsheets, Census archives, staging Parquets, and compiled snapshots live in `data/` and are intentionally excluded from version control (`.gitignore`) so raw unredacted FEINs and outside attorney/preparer columns are never committed.
@@ -44,3 +46,23 @@ pnpm --dir frontend build
 ```
 
 Then open **http://127.0.0.1:8000**.
+
+## Cloudflare Free-Tier Deployment & CI/CD
+
+LocalHire Ledger deploys for `$0.00/month` (Tier A, zero credit card required) on **Cloudflare Workers + Workers Static Assets + Cloudflare D1** with automated GitHub Actions CI/CD:
+
+1. **Local Worker build & tests:**
+   ```bash
+   .venv/bin/python -m backend.cli export-cloudflare --archive cloudflare-data-shards.tar.gz
+   pnpm install
+   pnpm run types
+   pnpm run typecheck:worker
+   pnpm run test:worker
+   pnpm run deploy:dry-run
+   ```
+2. **Activate push-to-deploy in GitHub Actions:**
+   Create a scoped Cloudflare API token (`Account > Workers Scripts > Edit` and `Account > D1 > Edit`) and set it as a GitHub Actions secret:
+   ```bash
+   gh secret set CLOUDFLARE_API_TOKEN -R juleanrod/localhire-ledger
+   ```
+   Pushing to `main` (or triggering `ci-cd.yml` via `workflow_dispatch`) automatically runs `sloplint --strict`, `pytest`, Worker tests, deploys to `*.workers.dev`, auto-provisions and migrates `localhire-db`, and runs live zero-PII smoke checks with automatic rollback on failure.
