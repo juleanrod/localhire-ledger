@@ -1,8 +1,7 @@
-"""Tests for Cloudflare static asset shard export, SQLite D1 batch generation, and PII redaction."""
+"""Tests for Cloudflare plain UTF-8 shard export, SQLite D1 batch generation, and PII redaction."""
 
 from __future__ import annotations
 
-import gzip
 import json
 import sqlite3
 import tarfile
@@ -29,9 +28,10 @@ def test_cloudflare_bundle_export_and_sqlite_parity(tmp_path: Path) -> None:
         archive_path=archive_path,
     )
 
-    assert summary["dossier_shards"] == 16
-    assert summary["state_shards"] > 0
-    assert summary["largest_file_mb"] < 10.0
+    assert summary["dossier_shards"] == 256
+    assert summary["geo_shards"] > 50
+    assert summary["total_asset_files"] < 2500
+    assert summary["largest_file_mb"] < 24.0
     assert archive_path.exists()
 
     meta = json.loads((out_assets / "_data" / "meta.json").read_text(encoding="utf-8"))
@@ -39,26 +39,27 @@ def test_cloudflare_bundle_export_and_sqlite_parity(tmp_path: Path) -> None:
     assert meta["snapshot_version"] == summary["snapshot_version"]
     assert meta["direct_employer_count"] > 0
 
-    emp_index = json.loads(gzip.decompress((out_assets / "_data" / "employers_index.json.gz").read_bytes()))
-    assert len(emp_index["rows"]) == meta["resolved_employer_count"]
-    assert "legal_entity_id" in emp_index["columns"]
+    zcta_91 = json.loads((out_assets / "_data" / "zcta" / "91.json").read_text(encoding="utf-8"))
+    assert "91367" in zcta_91
 
-    zcta = json.loads(gzip.decompress((out_assets / "_data" / "zcta.json.gz").read_bytes()))
-    assert "94105" in zcta
+    geo_manifest = json.loads((out_assets / "_data" / "geo_shards_manifest.json").read_text(encoding="utf-8"))
+    assert "913" in geo_manifest["zip3_to_shards"]
+    assert "941" in geo_manifest["zip3_to_shards"]
 
-    first_eid = emp_index["rows"][0][0]
-    dossier_shard = json.loads(
-        gzip.decompress((out_assets / "_data" / "dossiers" / f"{first_eid[0]}.json.gz").read_bytes())
-    )
+    search_lines = (out_assets / "_data" / "employers_search.tsv").read_text(encoding="utf-8").splitlines()
+    assert len(search_lines) == meta["resolved_employer_count"]
+    first_eid = search_lines[0].split("\t")[1]
+
+    dossier_shard = json.loads((out_assets / "_data" / "dossiers" / f"{first_eid[:2]}.json").read_text(encoding="utf-8"))
     assert first_eid in dossier_shard
     assert "local_talent_brief" in dossier_shard[first_eid]
 
     with tarfile.open(archive_path, "r:gz") as tar:
         names = tar.getnames()
         assert "_data/meta.json" in names
-        assert "_data/zcta.json.gz" in names
-        assert "_data/geo_index.json.gz" in names
-        assert "_data/employers_index.json.gz" in names
+        assert "_data/geo_index.json" in names
+        assert "_data/employers_search.tsv" in names
+        assert "_data/geo_shards_manifest.json" in names
 
     # Validate D1 migration SQL + first employer and filing batches execute cleanly in SQLite3
     db = sqlite3.connect(":memory:")

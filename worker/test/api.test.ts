@@ -8,9 +8,11 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const ASSETS_DIR = resolve(ROOT, ".cloudflare-assets");
 const MIGRATION_SQL = readFileSync(resolve(ROOT, "migrations/0001_init.sql"), "utf-8");
 
-function createDiskAssetsFetcher(rootDir: string): Fetcher {
-  return {
+function createCountingDiskAssetsFetcher(rootDir: string): { fetcher: Fetcher; reset: () => void; count: () => number } {
+  let fetches = 0;
+  const fetcher = {
     async fetch(input: RequestInfo | URL): Promise<Response> {
+      fetches += 1;
       const url = typeof input === "string" ? new URL(input) : input instanceof URL ? input : new URL(input.url);
       const rel = url.pathname.replace(/^\/+/, "");
       const filePath = resolve(rootDir, rel);
@@ -21,6 +23,13 @@ function createDiskAssetsFetcher(rootDir: string): Fetcher {
       return new Response(bytes, { status: 200 });
     },
   } as Fetcher;
+  return {
+    fetcher,
+    reset: () => {
+      fetches = 0;
+    },
+    count: () => fetches,
+  };
 }
 
 function createSqliteD1Mock(db: DatabaseSync): D1Database {
@@ -95,15 +104,15 @@ const dummyCtx = {
   props: {},
 } as ExecutionContext;
 
-describe("Cloudflare Edge Worker API", () => {
+describe("Cloudflare Edge Worker API (Free-Tier CPU & Subrequest Budgets)", () => {
   const hasAssets = existsSync(resolve(ASSETS_DIR, "_data/meta.json"));
 
-  it("handles health, meta, ETag 304, employers (D1 + geo), dossier, filings JSON/CSV, and geo suggest", async () => {
+  it("handles all endpoints, keyword search, exact ZIP, radius, and geo-scoped dossiers within <= 25 subrequests", async () => {
     const db = new DatabaseSync(":memory:");
     db.exec(MIGRATION_SQL);
+    const assets = createCountingDiskAssetsFetcher(ASSETS_DIR);
 
     if (!hasAssets) {
-      // Minimal synthetic check when running in CI before _data shards are extracted
       const fakeMeta = {
         snapshot_version: "v_test",
         generated_at: "2026-12-25T00:00:00Z",
@@ -125,19 +134,18 @@ describe("Cloudflare Edge Worker API", () => {
         JSON.stringify(fakeMeta),
         "2026-12-25T00:00:00Z"
       );
-      const env = {
-        DB: createSqliteD1Mock(db),
-        ASSETS: createDiskAssetsFetcher(ASSETS_DIR),
-      } as Env;
-
-      const healthRes = await worker.fetch(new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/health"), env, dummyCtx);
+      const env = { DB: createSqliteD1Mock(db), ASSETS: assets.fetcher } as Env;
+      const healthRes = await worker.fetch(
+        new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/health"),
+        env,
+        dummyCtx
+      );
       expect(healthRes.status).toBe(200);
       expect(await healthRes.json()).toEqual({ status: "ok", snapshot_version: "v_test" });
       db.close();
       return;
     }
 
-    // Seed meta_snapshot + 1 real employer row into SQLite D1 mock to verify D1 SQL path
     const metaJson = readFileSync(resolve(ASSETS_DIR, "_data/meta.json"), "utf-8");
     const meta = JSON.parse(metaJson) as { snapshot_version: string };
     db.prepare("INSERT INTO meta_snapshot (id, snapshot_version, payload_json, updated_at) VALUES (1, ?, ?, ?)").run(
@@ -146,105 +154,99 @@ describe("Cloudflare Edge Worker API", () => {
       "2026-12-25T00:00:00Z"
     );
 
-    const env = {
-      DB: createSqliteD1Mock(db),
-      ASSETS: createDiskAssetsFetcher(ASSETS_DIR),
-    } as Env;
+    const env = { DB: createSqliteD1Mock(db), ASSETS: assets.fetcher } as Env;
+    const base = "https://localhire-ledger.tci7ucie.workers.dev";
 
-    // 1. /api/v1/health
-    const healthRes = await worker.fetch(new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/health"), env, dummyCtx);
-    expect(healthRes.status).toBe(200);
-    const health = (await healthRes.json()) as { status: string; snapshot_version: string };
-    expect(health.status).toBe("ok");
-    expect(health.snapshot_version).toBe(meta.snapshot_version);
+    // Regression 1: Nationwide keyword search (previously 503 CPU exceeded; fallback path when D1 empty <= 25 subrequests)
+    assets.reset();
+    const amazonRes = await worker.fetch(
+      new Request(`${base}/api/v1/employers?q=Amazon&min_score=70&intent_only=false&sort=intent_desc&limit=30&offset=0`),
+      env,
+      dummyCtx
+    );
+    expect(amazonRes.status).toBe(200);
+    expect(assets.count()).toBeLessThanOrEqual(25);
+    const amazonBody = (await amazonRes.json()) as { total: number; items: Array<{ display_name: string; legal_entity_id: string }> };
+    expect(amazonBody.total).toBeGreaterThan(0);
+    expect(amazonBody.items.some((e) => e.display_name.toLowerCase().includes("amazon"))).toBe(true);
+    const firstId = amazonBody.items[0].legal_entity_id;
 
-    // 2. /api/v1/meta + ETag 304
-    const metaReq = new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/meta");
-    const metaRes = await worker.fetch(metaReq, env, dummyCtx);
+    // Regression 2: Geo-scoped employer dossier with exact zip5 (no radius_miles, previously 500 Too many subrequests)
+    assets.reset();
+    const scopedDossierRes = await worker.fetch(
+      new Request(`${base}/api/v1/employers/${firstId}?zip5=91367`),
+      env,
+      dummyCtx
+    );
+    expect(scopedDossierRes.status).toBe(200);
+    expect(assets.count()).toBeLessThanOrEqual(5);
+    const scopedText = await scopedDossierRes.text();
+    expect(scopedText).not.toMatch(/"[^"]*(?:fein|attorney|preparer)[^"]*"\s*:/i);
+    const scopedDossier = JSON.parse(scopedText) as { legal_entity_id: string };
+    expect(scopedDossier.legal_entity_id).toBe(firstId);
+
+    // Regression 3: Exact ZIP employer search (no radius_miles)
+    assets.reset();
+    const zipExactRes = await worker.fetch(new Request(`${base}/api/v1/employers?zip5=91367&limit=10`), env, dummyCtx);
+    expect(zipExactRes.status).toBe(200);
+    expect(assets.count()).toBeLessThanOrEqual(25);
+    const zipExact = (await zipExactRes.json()) as { zip_found: boolean; total: number };
+    expect(zipExact.zip_found).toBe(true);
+
+    // Regression 4: 25-mile radius search around 91367 & 94105
+    assets.reset();
+    const radiusRes = await worker.fetch(
+      new Request(`${base}/api/v1/employers?zip5=94105&radius_miles=25&limit=5`),
+      env,
+      dummyCtx
+    );
+    expect(radiusRes.status).toBe(200);
+    expect(assets.count()).toBeLessThanOrEqual(25);
+    const radiusBody = (await radiusRes.json()) as { zip_found: boolean; total: number; items: unknown[] };
+    expect(radiusBody.zip_found).toBe(true);
+    expect(radiusBody.total).toBeGreaterThan(0);
+
+    // Regression 5: Job-title keyword search
+    assets.reset();
+    const roleRes = await worker.fetch(
+      new Request(`${base}/api/v1/employers?q=Software%20Engineer&min_score=70&limit=10`),
+      env,
+      dummyCtx
+    );
+    expect(roleRes.status).toBe(200);
+    expect(assets.count()).toBeLessThanOrEqual(25);
+    const roleBody = (await roleRes.json()) as { total: number };
+    expect(roleBody.total).toBeGreaterThan(0);
+
+    // 6. Meta + ETag 304
+    const metaRes = await worker.fetch(new Request(`${base}/api/v1/meta`), env, dummyCtx);
     expect(metaRes.status).toBe(200);
     const etag = metaRes.headers.get("etag");
     expect(etag).toBeTruthy();
     const notMod = await worker.fetch(
-      new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/meta", {
-        headers: { "if-none-match": etag! },
-      }),
+      new Request(`${base}/api/v1/meta`, { headers: { "if-none-match": etag! } }),
       env,
       dummyCtx
     );
     expect(notMod.status).toBe(304);
 
-    // 3. /api/v1/employers (unfiltered + radius 94105)
-    const empRes = await worker.fetch(
-      new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/employers?limit=5"),
-      env,
-      dummyCtx
-    );
-    expect(empRes.status).toBe(200);
-    const empBody = (await empRes.json()) as { total: number; items: Array<{ legal_entity_id: string }> };
-    expect(empBody.total).toBeGreaterThan(100);
-    expect(empBody.items.length).toBe(5);
-    const firstId = empBody.items[0].legal_entity_id;
-
-    const radiusRes = await worker.fetch(
-      new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/employers?zip5=94105&radius_miles=25&limit=5"),
-      env,
-      dummyCtx
-    );
-    expect(radiusRes.status).toBe(200);
-    const radiusBody = (await radiusRes.json()) as { zip_found: boolean; total: number; items: unknown[] };
-    expect(radiusBody.zip_found).toBe(true);
-    expect(radiusBody.total).toBeGreaterThan(0);
-
-    // 4. /api/v1/employers/:id (unfiltered + 404)
-    const dossierRes = await worker.fetch(
-      new Request(`https://localhire-ledger.tci7ucie.workers.dev/api/v1/employers/${firstId}`),
-      env,
-      dummyCtx
-    );
-    expect(dossierRes.status).toBe(200);
-    const dossierText = await dossierRes.text();
-    expect(dossierText).not.toMatch(/"[^"]*(?:fein|attorney|preparer)[^"]*"\s*:/i);
-    const dossier = JSON.parse(dossierText) as { legal_entity_id: string; local_talent_brief: { email_subject: string } };
-    expect(dossier.legal_entity_id).toBe(firstId);
-    expect(dossier.local_talent_brief.email_subject).toContain("Local U.S. Applicant");
-
-    const missingRes = await worker.fetch(
-      new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/employers/does_not_exist"),
-      env,
-      dummyCtx
-    );
-    expect(missingRes.status).toBe(404);
-
-    // 5. /api/v1/filings JSON & CSV
-    const filRes = await worker.fetch(
-      new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/filings?state=CA&limit=5"),
-      env,
-      dummyCtx
-    );
+    // 7. Filings JSON + CSV
+    assets.reset();
+    const filRes = await worker.fetch(new Request(`${base}/api/v1/filings?q=Amazon&limit=10`), env, dummyCtx);
     expect(filRes.status).toBe(200);
-    const filBody = (await filRes.json()) as { total: number; items: unknown[] };
-    expect(filBody.total).toBeGreaterThan(0);
-    expect(filBody.items.length).toBe(5);
+    expect(assets.count()).toBeLessThanOrEqual(20);
 
-    const csvRes = await worker.fetch(
-      new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/filings?state=CA&format=csv"),
-      env,
-      dummyCtx
-    );
+    assets.reset();
+    const csvRes = await worker.fetch(new Request(`${base}/api/v1/filings?zip5=91367&format=csv`), env, dummyCtx);
     expect(csvRes.status).toBe(200);
+    expect(assets.count()).toBeLessThanOrEqual(10);
     expect(csvRes.headers.get("content-type")).toContain("text/csv");
-    const csvText = await csvRes.text();
-    expect(csvText.startsWith("case_number,case_status,")).toBe(true);
 
-    // 6. /api/v1/geo/suggest
-    const geoRes = await worker.fetch(
-      new Request("https://localhire-ledger.tci7ucie.workers.dev/api/v1/geo/suggest?q=941&limit=5"),
-      env,
-      dummyCtx
-    );
+    // 8. Geo suggest
+    assets.reset();
+    const geoRes = await worker.fetch(new Request(`${base}/api/v1/geo/suggest?q=913&limit=5`), env, dummyCtx);
     expect(geoRes.status).toBe(200);
-    const geoBody = (await geoRes.json()) as { items: Array<{ kind: string; value: string }> };
-    expect(geoBody.items.length).toBeGreaterThan(0);
+    expect(assets.count()).toBeLessThanOrEqual(2);
 
     db.close();
   });

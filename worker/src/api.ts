@@ -1,11 +1,16 @@
 /**
  * Read-only Cloudflare Edge Worker API routes for LocalHire Ledger.
+ * Engineered for Cloudflare Workers Free Plan (< 3 ms V8 CPU, <= 25 subrequests per request).
  * Preserves 1:1 JSON & CSV contract parity with backend/api/routes.py.
  */
 
 import { Hono } from "hono";
 
 const MAX_CSV_ROWS = 5_000;
+const MAX_GEO_SHARDS = 18;
+const MAX_STATE_PAGES_SCAN = 12;
+const MAX_RECENT_PAGES_SCAN = 15;
+const MAX_SEARCH_LINES_PARSED = 4_000;
 
 interface SnapshotMeta {
   snapshot_version: string;
@@ -69,6 +74,15 @@ interface EmployerSummaryItem {
   sample_worksite_cities: string[];
 }
 
+interface EmployerSearchRecord extends EmployerSummaryItem {
+  _is_watchlist?: boolean;
+  _l12_count?: number;
+  _bare_min_count?: number;
+  _local_60k_count?: number;
+  _local_has_direct_email?: boolean;
+  _wage_levels?: string[];
+}
+
 interface FilingItem {
   case_number: string;
   case_status: string;
@@ -109,6 +123,8 @@ interface InternalFiling extends FilingItem {
   worksite_lat: number | null;
   worksite_lon: number | null;
   is_watchlist: boolean;
+  emp_trailing_12m_external: number;
+  emp_exemption_60k: number;
 }
 
 interface GeoIndexEntry {
@@ -120,7 +136,8 @@ interface GeoIndexEntry {
   certified_direct_filings: number;
 }
 
-interface StateManifestEntry {
+interface GeoShardMeta {
+  state: string;
   count: number;
   min_lat: number | null;
   max_lat: number | null;
@@ -128,9 +145,9 @@ interface StateManifestEntry {
   max_lon: number | null;
 }
 
-interface ColumnarTable {
-  columns: string[];
-  rows: unknown[][];
+interface GeoShardsManifest {
+  shards: Record<string, GeoShardMeta>;
+  zip3_to_shards: Record<string, string[]>;
 }
 
 interface EmployerDossier {
@@ -335,19 +352,26 @@ export async function computeEtag(snapshotVersion: string, urlStr: string): Prom
   return `"${snapshotVersion}-${hex}"`;
 }
 
-async function fetchAssetJson<T>(env: Env, origin: string, assetPath: string): Promise<T | null> {
+async function fetchAssetText(env: Env, origin: string, assetPath: string): Promise<string | null> {
   const res = await env.ASSETS.fetch(new URL(assetPath, origin));
   if (!res.ok) return null;
-  const buf = new Uint8Array(await res.arrayBuffer());
-  const isGzip = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
-  if (isGzip) {
-    const ds = new DecompressionStream("gzip");
-    const stream = new Blob([buf]).stream().pipeThrough(ds);
-    const text = await new Response(stream).text();
-    return JSON.parse(text) as T;
-  }
-  const text = new TextDecoder().decode(buf);
+  return await res.text();
+}
+
+async function fetchAssetJson<T>(env: Env, origin: string, assetPath: string): Promise<T | null> {
+  const text = await fetchAssetText(env, origin, assetPath);
+  if (!text) return null;
   return JSON.parse(text) as T;
+}
+
+async function lookupZctaCoords(env: Env, origin: string, zip5: string): Promise<[number, number] | null> {
+  if (zip5.length < 2 || !/^\d{5}$/.test(zip5)) return null;
+  const bucket = await fetchAssetJson<Record<string, [number, number]>>(
+    env,
+    origin,
+    `/_data/zcta/${zip5.slice(0, 2)}.json`
+  );
+  return bucket?.[zip5] ?? null;
 }
 
 async function getSnapshotMeta(env: Env, origin: string): Promise<SnapshotMeta> {
@@ -411,57 +435,232 @@ function rowToInternalFiling(r: unknown[]): InternalFiling {
     worksite_lat: r[33] === null ? null : Number(r[33]),
     worksite_lon: r[34] === null ? null : Number(r[34]),
     is_watchlist: Boolean(r[35]),
+    emp_trailing_12m_external: Number(r[36] ?? 0),
+    emp_exemption_60k: Number(r[37] ?? 0),
   };
 }
 
 function stripInternalFiling(f: InternalFiling): FilingItem {
-  const { worksite_lat: _lat, worksite_lon: _lon, is_watchlist: _wl, ...publicItem } = f;
+  const {
+    worksite_lat: _lat,
+    worksite_lon: _lon,
+    is_watchlist: _wl,
+    emp_trailing_12m_external: _t12,
+    emp_exemption_60k: _e60,
+    ...publicItem
+  } = f;
   return publicItem;
 }
 
-interface EmployerIndexRecord extends EmployerSummaryItem {
-  _is_watchlist: boolean;
-  _l12_count: number;
-  _bare_min_count: number;
+function stripInternalEmployer(e: EmployerSearchRecord): EmployerSummaryItem {
+  const {
+    _is_watchlist: _w,
+    _l12_count: _l,
+    _bare_min_count: _b,
+    _local_60k_count: _k,
+    _local_has_direct_email: _d,
+    _wage_levels: _wl,
+    ...clean
+  } = e;
+  return clean;
 }
 
-function rowToEmployerIndexRecord(r: unknown[]): EmployerIndexRecord {
-  return {
-    legal_entity_id: String(r[0]),
-    parent_group_id: String(r[1]),
-    display_name: String(r[2]),
-    corporate_domain: (r[3] as string | null) ?? null,
-    hq_address: (r[4] as string | null) ?? null,
-    hq_city: (r[5] as string | null) ?? null,
-    hq_state: (r[6] as string | null) ?? null,
-    hq_zip5: (r[7] as string | null) ?? null,
-    poc_name: (r[8] as string | null) ?? null,
-    poc_title: (r[9] as string | null) ?? null,
-    poc_email: (r[10] as string | null) ?? null,
-    poc_email_is_direct: Boolean(r[11]),
-    poc_phone: (r[12] as string | null) ?? null,
-    primary_naics: (r[13] as string | null) ?? null,
-    direct_employer_score: Number(r[14]),
-    score_band: String(r[15]),
-    watchlist_tags: Array.isArray(r[16]) ? (r[16] as string[]) : [],
-    matched_filings: Number(r[17]),
-    matched_external_filings: Number(r[18]),
-    trailing_90d_external_filings: Number(r[19]),
-    trailing_12m_external_filings: Number(r[20]),
-    distinct_worksite_states: Number(r[21]),
-    level_1_2_share: Number(r[22] ?? 0),
-    bare_minimum_share: Number(r[23] ?? 0),
-    exemption_60k_filings: Number(r[24] ?? 0),
-    median_offered_wage_usd: r[25] === null ? null : Number(r[25]),
-    median_prevailing_wage_usd: r[26] === null ? null : Number(r[26]),
-    median_wage_floor_delta_usd: r[27] === null ? null : Number(r[27]),
-    latest_decision_date: (r[28] as string | null) ?? null,
-    sample_job_titles: [],
-    sample_worksite_cities: [],
-    _is_watchlist: Boolean(r[29]),
-    _l12_count: Number(r[30] ?? 0),
-    _bare_min_count: Number(r[31] ?? 0),
+/**
+ * Find the single line starting with `${key}\t` inside a JSONL text using C++ indexOf.
+ * Zero full-file splitting or JSON.parse on unrelated lines.
+ */
+function extractKeyedLinePayload<T>(text: string, key: string): T | null {
+  const needle = `${key}\t`;
+  let idx = text.startsWith(needle) ? 0 : text.indexOf(`\n${needle}`);
+  if (idx === -1) return null;
+  const start = idx === 0 ? needle.length : idx + 1 + needle.length;
+  const end = text.indexOf("\n", start);
+  const jsonStr = end === -1 ? text.slice(start) : text.slice(start, end);
+  return JSON.parse(jsonStr) as T;
+}
+
+interface CompactEmployerHit {
+  eid: string;
+  score: number;
+  matchedFilings: number;
+  matchedExternal: number;
+  directEmail: boolean;
+  isWatchlist: boolean;
+  l12Count: number;
+  bareMinCount: number;
+  ex60k: number;
+  medWage: number | null;
+  medDelta: number | null;
+}
+
+function scanEmployerSearchTsv(
+  text: string,
+  opts: {
+    qLow: string | null;
+    socLow: string | null;
+    wageLevels: string[];
+    minScore: number;
+    maxScore: number;
+    intentOnly: boolean;
+    directEmailOnly: boolean;
+    watchlistOnly: boolean;
+    minWage: number | null;
+  }
+): CompactEmployerHit[] {
+  const results: CompactEmployerHit[] = [];
+  const levelSet = opts.wageLevels.length > 0 ? new Set(opts.wageLevels) : null;
+  const primaryNeedle = opts.qLow ?? opts.socLow;
+
+  const acceptLine = (line: string): void => {
+    const parts = line.split("\t");
+    if (parts.length < 13) return;
+    const tokens = parts[0];
+    if (opts.qLow && !tokens.includes(opts.qLow)) return;
+    if (opts.socLow && !tokens.includes(opts.socLow)) return;
+
+    const score = Number.parseInt(parts[2], 10);
+    const matchedFilings = Number.parseInt(parts[3], 10);
+    const matchedExternal = Number.parseInt(parts[4], 10);
+    const directEmail = parts[5] === "1";
+    const isWatchlist = parts[6] === "1";
+    const l12Count = Number.parseInt(parts[7], 10);
+    const bareMinCount = Number.parseInt(parts[8], 10);
+    const ex60k = Number.parseInt(parts[9], 10);
+    const medWage = parts[10] === "" ? null : Number.parseFloat(parts[10]);
+    const medDelta = parts[11] === "" ? null : Number.parseFloat(parts[11]);
+
+    if (matchedFilings <= 0) return;
+    if (score < opts.minScore || score > opts.maxScore) return;
+    if (opts.intentOnly && matchedExternal <= 0) return;
+    if (opts.directEmailOnly && !directEmail) return;
+    if (opts.watchlistOnly && !isWatchlist) return;
+    if (opts.minWage !== null && (medWage === null || medWage < opts.minWage)) return;
+    if (levelSet) {
+      const lvls = parts[12] ? parts[12].split(",") : [];
+      if (!lvls.some((l) => levelSet.has(l))) return;
+    }
+
+    results.push({
+      eid: parts[1],
+      score,
+      matchedFilings,
+      matchedExternal,
+      directEmail,
+      isWatchlist,
+      l12Count,
+      bareMinCount,
+      ex60k,
+      medWage,
+      medDelta,
+    });
   };
+
+  if (primaryNeedle) {
+    let pos = 0;
+    let lastLineStart = -1;
+    let parsedCount = 0;
+    while (pos < text.length && parsedCount < MAX_SEARCH_LINES_PARSED) {
+      const hit = text.indexOf(primaryNeedle, pos);
+      if (hit === -1) break;
+      const lineStart = text.lastIndexOf("\n", hit) + 1;
+      const lineEnd = text.indexOf("\n", hit);
+      const nextPos = lineEnd === -1 ? text.length : lineEnd + 1;
+      if (lineStart !== lastLineStart) {
+        lastLineStart = lineStart;
+        const line = lineEnd === -1 ? text.slice(lineStart) : text.slice(lineStart, lineEnd);
+        acceptLine(line);
+        parsedCount += 1;
+      }
+      pos = nextPos;
+    }
+    return results;
+  }
+
+  let start = 0;
+  while (start < text.length) {
+    const end = text.indexOf("\n", start);
+    const line = end === -1 ? text.slice(start) : text.slice(start, end);
+    if (line.length > 0) acceptLine(line);
+    if (end === -1) break;
+    start = end + 1;
+  }
+  return results;
+}
+
+/**
+ * Scan `<tokens>\t<json>` JSONL text using C++ indexOf when a keyword needle is present,
+ * parsing ONLY matching lines to stay well under the 10 ms Free Worker CPU limit.
+ */
+function scanEmployerJsonl(
+  text: string,
+  opts: {
+    qLow: string | null;
+    socLow: string | null;
+    wageLevels: string[];
+    minScore: number;
+    maxScore: number;
+    intentOnly: boolean;
+    directEmailOnly: boolean;
+    watchlistOnly: boolean;
+    minWage: number | null;
+  }
+): EmployerSearchRecord[] {
+  const results: EmployerSearchRecord[] = [];
+  const levelSet = opts.wageLevels.length > 0 ? new Set(opts.wageLevels) : null;
+  const primaryNeedle = opts.qLow ?? opts.socLow;
+
+  const maybeAcceptLine = (line: string): void => {
+    const tabIdx = line.indexOf("\t");
+    if (tabIdx === -1) return;
+    const tokens = line.slice(0, tabIdx);
+    if (opts.qLow && !tokens.includes(opts.qLow)) return;
+    if (opts.socLow && !tokens.includes(opts.socLow)) return;
+
+    const rec = JSON.parse(line.slice(tabIdx + 1)) as EmployerSearchRecord;
+    if (rec.matched_filings <= 0) return;
+    if (rec.direct_employer_score < opts.minScore || rec.direct_employer_score > opts.maxScore) return;
+    if (opts.intentOnly && rec.matched_external_filings <= 0) return;
+    if (opts.directEmailOnly && !(rec._local_has_direct_email ?? rec.poc_email_is_direct)) return;
+    if (opts.watchlistOnly && !rec._is_watchlist) return;
+    if (opts.minWage !== null && (rec.median_offered_wage_usd === null || rec.median_offered_wage_usd < opts.minWage)) {
+      return;
+    }
+    if (levelSet && rec._wage_levels && !rec._wage_levels.some((lvl) => levelSet.has(lvl))) return;
+    results.push(rec);
+  };
+
+  if (primaryNeedle) {
+    let pos = 0;
+    let lastLineStart = -1;
+    let parsedCount = 0;
+    while (pos < text.length && parsedCount < MAX_SEARCH_LINES_PARSED) {
+      const hit = text.indexOf(primaryNeedle, pos);
+      if (hit === -1) break;
+      const lineStart = text.lastIndexOf("\n", hit) + 1;
+      const lineEnd = text.indexOf("\n", hit);
+      const nextPos = lineEnd === -1 ? text.length : lineEnd + 1;
+      if (lineStart !== lastLineStart) {
+        lastLineStart = lineStart;
+        const line = lineEnd === -1 ? text.slice(lineStart) : text.slice(lineStart, lineEnd);
+        maybeAcceptLine(line);
+        parsedCount += 1;
+      }
+      pos = nextPos;
+    }
+    return results;
+  }
+
+  let start = 0;
+  while (start < text.length) {
+    const end = text.indexOf("\n", start);
+    const line = end === -1 ? text.slice(start) : text.slice(start, end);
+    if (line.length > 0) {
+      maybeAcceptLine(line);
+    }
+    if (end === -1) break;
+    start = end + 1;
+  }
+  return results;
 }
 
 interface FilingFilterSpec {
@@ -482,109 +681,266 @@ interface FilingFilterSpec {
   caseStatus: "CERTIFIED" | "ALL";
 }
 
-async function queryFilteredFilingsFromShards(
+function matchesFilingFilter(
+  f: InternalFiling,
+  spec: FilingFilterSpec,
+  geoBox: {
+    centerLat: number | null;
+    centerLon: number | null;
+    minLat: number;
+    maxLat: number;
+    minLon: number;
+    maxLon: number;
+  },
+  qLow: string | null,
+  socPrefix: string | null,
+  levelSet: Set<string> | null
+): boolean {
+  if (spec.caseStatus === "CERTIFIED" && f.case_status !== "CERTIFIED") return false;
+  if (f.direct_employer_score < spec.minScore || f.direct_employer_score > spec.maxScore) return false;
+  if (spec.intentOnly && !f.is_external_or_transfer) return false;
+  if (spec.directEmailOnly && !f.poc_email_is_direct) return false;
+  if (spec.watchlistOnly && !f.is_watchlist) return false;
+  if (spec.employerId && f.legal_entity_id !== spec.employerId) return false;
+  if (spec.states.length > 0 && (!f.worksite_state || !spec.states.includes(f.worksite_state))) return false;
+
+  if (spec.zip5) {
+    if (geoBox.centerLat !== null && geoBox.centerLon !== null && spec.radiusMiles) {
+      if (f.worksite_lat === null || f.worksite_lon === null) return false;
+      if (
+        f.worksite_lat < geoBox.minLat ||
+        f.worksite_lat > geoBox.maxLat ||
+        f.worksite_lon < geoBox.minLon ||
+        f.worksite_lon > geoBox.maxLon
+      ) {
+        return false;
+      }
+      if (haversineMiles(geoBox.centerLat, geoBox.centerLon, f.worksite_lat, f.worksite_lon) > spec.radiusMiles) {
+        return false;
+      }
+    } else if (f.zip5 !== spec.zip5) {
+      return false;
+    }
+  }
+
+  if (spec.zipPrefix && (!f.zip5 || !f.zip5.startsWith(spec.zipPrefix))) return false;
+  if (socPrefix && (!f.soc_code || !f.soc_code.toLowerCase().startsWith(socPrefix))) return false;
+  if (levelSet && !levelSet.has(f.pw_wage_level)) return false;
+  if (
+    spec.minWage !== null &&
+    (f.wage_anomaly || f.annual_offered_wage === null || f.annual_offered_wage < spec.minWage)
+  ) {
+    return false;
+  }
+  if (qLow) {
+    const hit =
+      (f.employer_name && f.employer_name.toLowerCase().includes(qLow)) ||
+      (f.corporate_domain && f.corporate_domain.toLowerCase().includes(qLow)) ||
+      (f.job_title && f.job_title.toLowerCase().includes(qLow)) ||
+      (f.soc_title && f.soc_title.toLowerCase().includes(qLow)) ||
+      (f.worksite_city && f.worksite_city.toLowerCase().includes(qLow));
+    if (!hit) return false;
+  }
+  return true;
+}
+
+function scanFilingJsonlText(
+  text: string,
+  spec: FilingFilterSpec,
+  geoBox: {
+    centerLat: number | null;
+    centerLon: number | null;
+    minLat: number;
+    maxLat: number;
+    minLon: number;
+    maxLon: number;
+  },
+  out: InternalFiling[]
+): void {
+  const qLow = spec.q ? spec.q.toLowerCase() : null;
+  const socPrefix = spec.soc ? spec.soc.toLowerCase() : null;
+  const levelSet = spec.wageLevels.length > 0 ? new Set(spec.wageLevels) : null;
+  const exactZipNeedle = spec.zip5 && !(spec.radiusMiles && spec.radiusMiles > 0) ? `"${spec.zip5}"` : null;
+
+  let start = 0;
+  while (start < text.length) {
+    const end = text.indexOf("\n", start);
+    const line = end === -1 ? text.slice(start) : text.slice(start, end);
+    if (line.length > 2) {
+      if (exactZipNeedle && !line.includes(exactZipNeedle)) {
+        if (end === -1) break;
+        start = end + 1;
+        continue;
+      }
+      if (qLow && !line.toLowerCase().includes(qLow)) {
+        if (end === -1) break;
+        start = end + 1;
+        continue;
+      }
+      if (socPrefix && !line.toLowerCase().includes(socPrefix)) {
+        if (end === -1) break;
+        start = end + 1;
+        continue;
+      }
+      const f = rowToInternalFiling(JSON.parse(line) as unknown[]);
+      if (matchesFilingFilter(f, spec, geoBox, qLow, socPrefix, levelSet)) {
+        out.push(f);
+      }
+    }
+    if (end === -1) break;
+    start = end + 1;
+  }
+}
+
+async function queryFilingsByGeoShards(
   env: Env,
   origin: string,
   spec: FilingFilterSpec
 ): Promise<{ zipFound: boolean; filings: InternalFiling[] }> {
-  let centerLat: number | null = null;
-  let centerLon: number | null = null;
-  let minLat = -90;
-  let maxLat = 90;
-  let minLon = -180;
-  let maxLon = 180;
+  const geoBox = {
+    centerLat: null as number | null,
+    centerLon: null as number | null,
+    minLat: -90,
+    maxLat: 90,
+    minLon: -180,
+    maxLon: 180,
+  };
 
   if (spec.zip5 && spec.radiusMiles && spec.radiusMiles > 0) {
-    const zctaMap = await fetchAssetJson<Record<string, [number, number]>>(env, origin, "/_data/zcta.json.gz");
-    const coords = zctaMap?.[spec.zip5];
+    const coords = await lookupZctaCoords(env, origin, spec.zip5);
     if (!coords) {
       return { zipFound: false, filings: [] };
     }
-    centerLat = coords[0];
-    centerLon = coords[1];
+    geoBox.centerLat = coords[0];
+    geoBox.centerLon = coords[1];
     const latDelta = spec.radiusMiles / 69.0;
-    const cosLat = Math.max(Math.cos((centerLat * Math.PI) / 180), 0.1);
+    const cosLat = Math.max(Math.cos((coords[0] * Math.PI) / 180), 0.1);
     const lonDelta = spec.radiusMiles / (69.172 * cosLat);
-    minLat = centerLat - latDelta;
-    maxLat = centerLat + latDelta;
-    minLon = centerLon - lonDelta;
-    maxLon = centerLon + lonDelta;
+    geoBox.minLat = coords[0] - latDelta;
+    geoBox.maxLat = coords[0] + latDelta;
+    geoBox.minLon = coords[1] - lonDelta;
+    geoBox.maxLon = coords[1] + lonDelta;
   }
 
-  const manifest =
-    (await fetchAssetJson<Record<string, StateManifestEntry>>(env, origin, "/_data/states_manifest.json")) ?? {};
+  const manifest = await fetchAssetJson<GeoShardsManifest>(env, origin, "/_data/geo_shards_manifest.json");
+  if (!manifest) return { zipFound: true, filings: [] };
 
-  let targetStates: string[];
-  if (spec.states.length > 0) {
-    targetStates = spec.states.filter((st) => st in manifest);
-  } else if (centerLat !== null && centerLon !== null) {
-    targetStates = Object.entries(manifest)
-      .filter(([, m]) => {
-        if (m.min_lat === null || m.max_lat === null || m.min_lon === null || m.max_lon === null) return false;
-        return m.max_lat >= minLat && m.min_lat <= maxLat && m.max_lon >= minLon && m.min_lon <= maxLon;
-      })
-      .map(([st]) => st);
-  } else {
-    targetStates = Object.keys(manifest);
-  }
-
-  const qLow = spec.q ? spec.q.toLowerCase() : null;
-  const socPrefix = spec.soc ? spec.soc.toLowerCase() : null;
-  const levelSet = spec.wageLevels.length > 0 ? new Set(spec.wageLevels) : null;
-  const matched: InternalFiling[] = [];
-
-  for (const st of targetStates) {
-    const table = await fetchAssetJson<ColumnarTable>(env, origin, `/_data/states/${st}.json.gz`);
-    if (!table) continue;
-    for (const raw of table.rows) {
-      const f = rowToInternalFiling(raw);
-      if (spec.caseStatus === "CERTIFIED" && f.case_status !== "CERTIFIED") continue;
-      if (f.direct_employer_score < spec.minScore || f.direct_employer_score > spec.maxScore) continue;
-      if (spec.intentOnly && !f.is_external_or_transfer) continue;
-      if (spec.directEmailOnly && !f.poc_email_is_direct) continue;
-      if (spec.watchlistOnly && !f.is_watchlist) continue;
-      if (spec.employerId && f.legal_entity_id !== spec.employerId) continue;
-
-      if (spec.zip5) {
-        if (centerLat !== null && centerLon !== null && spec.radiusMiles) {
-          if (f.worksite_lat === null || f.worksite_lon === null) continue;
-          if (
-            f.worksite_lat < minLat ||
-            f.worksite_lat > maxLat ||
-            f.worksite_lon < minLon ||
-            f.worksite_lon > maxLon
-          ) {
-            continue;
-          }
-          if (haversineMiles(centerLat, centerLon, f.worksite_lat, f.worksite_lon) > spec.radiusMiles) {
-            continue;
-          }
-        } else if (f.zip5 !== spec.zip5) {
-          continue;
-        }
-      }
-
-      if (spec.zipPrefix && (!f.zip5 || !f.zip5.startsWith(spec.zipPrefix))) continue;
-      if (socPrefix && (!f.soc_code || !f.soc_code.toLowerCase().startsWith(socPrefix))) continue;
-      if (levelSet && !levelSet.has(f.pw_wage_level)) continue;
-      if (spec.minWage !== null && (f.wage_anomaly || f.annual_offered_wage === null || f.annual_offered_wage < spec.minWage)) {
-        continue;
-      }
-      if (qLow) {
-        const hit =
-          (f.employer_name && f.employer_name.toLowerCase().includes(qLow)) ||
-          (f.corporate_domain && f.corporate_domain.toLowerCase().includes(qLow)) ||
-          (f.job_title && f.job_title.toLowerCase().includes(qLow)) ||
-          (f.soc_title && f.soc_title.toLowerCase().includes(qLow)) ||
-          (f.worksite_city && f.worksite_city.toLowerCase().includes(qLow));
-        if (!hit) continue;
-      }
-      matched.push(f);
+  let shardIds: string[] = [];
+  if (spec.zip5 && !(spec.radiusMiles && spec.radiusMiles > 0)) {
+    shardIds = manifest.zip3_to_shards[spec.zip5.slice(0, 3)] ?? [];
+  } else if (geoBox.centerLat !== null && geoBox.centerLon !== null) {
+    const cLat = geoBox.centerLat;
+    const cLon = geoBox.centerLon;
+    const candidates: Array<{ id: string; dist: number }> = [];
+    for (const [id, m] of Object.entries(manifest.shards)) {
+      if (spec.states.length > 0 && !spec.states.includes(m.state)) continue;
+      if (m.min_lat === null || m.max_lat === null || m.min_lon === null || m.max_lon === null) continue;
+      if (m.max_lat < geoBox.minLat || m.min_lat > geoBox.maxLat) continue;
+      if (m.max_lon < geoBox.minLon || m.min_lon > geoBox.maxLon) continue;
+      const midLat = (m.min_lat + m.max_lat) / 2;
+      const midLon = (m.min_lon + m.max_lon) / 2;
+      candidates.push({ id, dist: haversineMiles(cLat, cLon, midLat, midLon) });
     }
+    candidates.sort((a, b) => a.dist - b.dist);
+    shardIds = candidates.slice(0, MAX_GEO_SHARDS).map((c) => c.id);
+  } else if (spec.zipPrefix) {
+    const matchedSet = new Set<string>();
+    for (const [z3, sids] of Object.entries(manifest.zip3_to_shards)) {
+      if (z3.startsWith(spec.zipPrefix.slice(0, 3))) {
+        for (const sid of sids) matchedSet.add(sid);
+      }
+    }
+    shardIds = [...matchedSet].slice(0, MAX_GEO_SHARDS);
   }
 
+  const texts = await Promise.all(
+    shardIds.map((sid) => fetchAssetText(env, origin, `/_data/geo_shards/${sid}.jsonl`))
+  );
+  const matched: InternalFiling[] = [];
+  for (const text of texts) {
+    if (text) scanFilingJsonlText(text, spec, geoBox, matched);
+  }
   matched.sort((a, b) => (b.decision_date ?? "").localeCompare(a.decision_date ?? ""));
   return { zipFound: true, filings: matched };
+}
+
+async function hydrateEmployerSummariesByIds(
+  env: Env,
+  origin: string,
+  ids: string[]
+): Promise<Map<string, EmployerSummaryItem>> {
+  const result = new Map<string, EmployerSummaryItem>();
+  if (ids.length === 0) return result;
+
+  // Fast path: 1 single indexed D1 query for ONLY the paginated page IDs (<= 100 rows)
+  try {
+    const placeholders = ids.map(() => "?").join(",");
+    const rows = await env.DB.prepare(
+      `SELECT legal_entity_id, summary_json FROM dim_employer WHERE legal_entity_id IN (${placeholders})`
+    )
+      .bind(...ids)
+      .all<{ legal_entity_id: string; summary_json: string }>();
+    for (const r of rows.results ?? []) {
+      result.set(r.legal_entity_id, JSON.parse(r.summary_json) as EmployerSummaryItem);
+    }
+    if (result.size === ids.length) return result;
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "d1_hydrate_fallback",
+        error: err instanceof Error ? err.message : String(err),
+      })
+    );
+  }
+
+  // Fallback for missing IDs (e.g., local tests with empty D1): read only needed dossier buckets
+  const missing = ids.filter((id) => !result.has(id));
+  const buckets = new Set(missing.map((id) => id.slice(0, 2).toLowerCase()));
+  const shardTexts = await Promise.all(
+    [...buckets].slice(0, 20).map(async (b2) => ({
+      b2,
+      map: await fetchAssetJson<Record<string, EmployerDossier>>(env, origin, `/_data/dossiers/${b2}.json`),
+    }))
+  );
+  const byBucket = new Map(shardTexts.map((s) => [s.b2, s.map]));
+  for (const eid of missing) {
+    const d = byBucket.get(eid.slice(0, 2).toLowerCase())?.[eid];
+    if (!d) continue;
+    result.set(eid, {
+      legal_entity_id: d.legal_entity_id,
+      parent_group_id: d.parent_group_id,
+      display_name: d.display_name,
+      corporate_domain: d.corporate_domain,
+      hq_address: d.hq_address,
+      hq_city: d.hq_city,
+      hq_state: d.hq_state,
+      hq_zip5: d.hq_zip5,
+      poc_name: d.poc_name,
+      poc_title: d.poc_title,
+      poc_email: d.poc_email,
+      poc_email_is_direct: d.poc_email_is_direct,
+      poc_phone: d.poc_phone,
+      primary_naics: d.primary_naics,
+      direct_employer_score: d.direct_employer_score,
+      score_band: d.score_band,
+      watchlist_tags: d.watchlist_tags,
+      matched_filings: d.certified_filings,
+      matched_external_filings: d.certified_external_filings,
+      trailing_90d_external_filings: d.trailing_90d_external_filings,
+      trailing_12m_external_filings: d.trailing_12m_external_filings,
+      distinct_worksite_states: d.distinct_worksite_states,
+      level_1_2_share: d.level_1_2_share,
+      bare_minimum_share: d.bare_minimum_share,
+      exemption_60k_filings: d.exemption_60k_filings,
+      median_offered_wage_usd: d.median_offered_wage_usd,
+      median_prevailing_wage_usd: d.median_prevailing_wage_usd,
+      median_wage_floor_delta_usd: d.median_wage_floor_delta_usd,
+      latest_decision_date: d.latest_decision_date,
+      sample_job_titles: [],
+      sample_worksite_cities: [],
+    });
+  }
+  return result;
 }
 
 export function createApiApp(): Hono<{ Bindings: Env }> {
@@ -617,7 +973,7 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
     const limit = parseIntParam(c.req.query("limit"), 10, 1, 25);
     const origin = new URL(c.req.url).origin;
     const meta = await getSnapshotMeta(c.env, origin);
-    const entries = (await fetchAssetJson<GeoIndexEntry[]>(envFrom(c), origin, "/_data/geo_index.json.gz")) ?? [];
+    const entries = (await fetchAssetJson<GeoIndexEntry[]>(c.env, origin, "/_data/geo_index.json")) ?? [];
     const needle = q.toLowerCase();
     const prefixMatches: GeoIndexEntry[] = [];
     const substrMatches: GeoIndexEntry[] = [];
@@ -684,29 +1040,271 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
           .filter(Boolean)
       : [];
 
-    const hasFilingFilters =
-      states.length > 0 ||
-      Boolean(zip5Param) ||
-      Boolean(zipPrefixParam) ||
-      Boolean(socParam) ||
-      wageLevels.length > 0 ||
-      minWage !== null ||
-      Boolean(qParam);
+    // Path A: ZIP / Radius / ZIP-prefix -> fine-grained geo_shards (<= 18 subrequests, < 3 ms CPU)
+    if (zip5Param || zipPrefixParam) {
+      const { zipFound, filings } = await queryFilingsByGeoShards(c.env, origin, {
+        states,
+        zip5: zip5Param,
+        zipPrefix: zipPrefixParam,
+        radiusMiles,
+        q: qParam,
+        soc: socParam,
+        wageLevels,
+        minScore,
+        maxScore,
+        intentOnly,
+        directEmailOnly,
+        watchlistOnly,
+        minWage,
+        employerId: null,
+        caseStatus: "CERTIFIED",
+      });
 
-    // Unfiltered fast-path: query Cloudflare D1 dim_employer SQL directly (fallback to shard if D1 empty)
-    if (!hasFilingFilters) {
+      if (!zipFound) {
+        return c.json(
+          {
+            snapshot_version: meta.snapshot_version,
+            total: 0,
+            limit,
+            offset,
+            zip_found: false,
+            area_summary: EMPTY_AREA_SUMMARY,
+            items: [],
+          },
+          200,
+          { ETag: etag, "Cache-Control": "public, max-age=300" }
+        );
+      }
+
+      interface GeoAgg {
+        eid: string;
+        matchedFilings: number;
+        matchedExternal: number;
+        l12Count: number;
+        floorCount: number;
+        ex60kCount: number;
+        hasDirectEmail: boolean;
+        directScore: number;
+        empTrailing12m: number;
+        empEx60k: number;
+        wages: number[];
+        pws: number[];
+        deltas: number[];
+        medWage: number | null;
+        medPw: number | null;
+        medDelta: number | null;
+        latestDate: string | null;
+        sampleTitle: string | null;
+        sampleCity: string | null;
+      }
+
+      const byEmp = new Map<string, GeoAgg>();
+      for (const f of filings) {
+        let b = byEmp.get(f.legal_entity_id);
+        if (!b) {
+          b = {
+            eid: f.legal_entity_id,
+            matchedFilings: 0,
+            matchedExternal: 0,
+            l12Count: 0,
+            floorCount: 0,
+            ex60kCount: 0,
+            hasDirectEmail: false,
+            directScore: f.direct_employer_score,
+            empTrailing12m: f.emp_trailing_12m_external,
+            empEx60k: f.emp_exemption_60k,
+            wages: [],
+            pws: [],
+            deltas: [],
+            medWage: null,
+            medPw: null,
+            medDelta: null,
+            latestDate: f.decision_date,
+            sampleTitle: f.job_title,
+            sampleCity: f.worksite_city && f.worksite_state ? `${f.worksite_city}, ${f.worksite_state}` : null,
+          };
+          byEmp.set(f.legal_entity_id, b);
+        }
+        b.matchedFilings += 1;
+        if (f.is_external_or_transfer) b.matchedExternal += 1;
+        if (f.pw_wage_level === "I" || f.pw_wage_level === "II") b.l12Count += 1;
+        if (f.at_minimum_floor) b.floorCount += 1;
+        if (f.uses_60k_exemption) b.ex60kCount += 1;
+        if (f.poc_email_is_direct) b.hasDirectEmail = true;
+        if (!f.wage_anomaly) {
+          if (f.annual_offered_wage !== null) b.wages.push(f.annual_offered_wage);
+          if (f.annual_prevailing_wage !== null) b.pws.push(f.annual_prevailing_wage);
+          if (f.wage_floor_delta !== null) b.deltas.push(f.wage_floor_delta);
+        }
+        if (f.decision_date && (!b.latestDate || f.decision_date > b.latestDate)) {
+          b.latestDate = f.decision_date;
+        }
+      }
+
+      const aggs = [...byEmp.values()];
+      let directEmailEmps = 0;
+      let newAndTransfer = 0;
+      let totalMatched = 0;
+      let entryJunior = 0;
+      let bareMin = 0;
+      let ex60k = 0;
+      for (const a of aggs) {
+        if (a.hasDirectEmail) directEmailEmps += 1;
+        newAndTransfer += a.matchedExternal;
+        totalMatched += a.matchedFilings;
+        entryJunior += a.l12Count;
+        bareMin += a.floorCount;
+        ex60k += a.ex60kCount;
+        a.medWage = median(a.wages);
+        a.medPw = median(a.pws);
+        a.medDelta = median(a.deltas);
+      }
+
+      aggs.sort((a, b) => {
+        switch (sortParam) {
+          case "wage_delta_asc": {
+            const ad = a.medDelta ?? Number.POSITIVE_INFINITY;
+            const bd = b.medDelta ?? Number.POSITIVE_INFINITY;
+            return ad - bd || b.matchedExternal - a.matchedExternal;
+          }
+          case "wage_desc": {
+            const aw = a.medWage ?? Number.NEGATIVE_INFINITY;
+            const bw = b.medWage ?? Number.NEGATIVE_INFINITY;
+            return bw - aw || b.matchedExternal - a.matchedExternal;
+          }
+          case "score_desc":
+            return b.directScore - a.directScore || b.matchedExternal - a.matchedExternal;
+          case "exemption_desc":
+            return b.empEx60k - a.empEx60k || b.matchedFilings - a.matchedFilings;
+          default:
+            return b.matchedExternal - a.matchedExternal || b.matchedFilings - a.matchedFilings || b.directScore - a.directScore;
+        }
+      });
+
+      const pageAggs = aggs.slice(offset, offset + limit);
+      const hydrated = await hydrateEmployerSummariesByIds(
+        c.env,
+        origin,
+        pageAggs.map((a) => a.eid)
+      );
+
+      const items: EmployerSummaryItem[] = [];
+      for (const a of pageAggs) {
+        const base = hydrated.get(a.eid);
+        if (!base) continue;
+        items.push({
+          ...base,
+          matched_filings: a.matchedFilings,
+          matched_external_filings: a.matchedExternal,
+          level_1_2_share: Math.round((10000 * a.l12Count) / Math.max(a.matchedFilings, 1)) / 10000,
+          bare_minimum_share: Math.round((10000 * a.floorCount) / Math.max(a.matchedFilings, 1)) / 10000,
+          median_offered_wage_usd: a.medWage,
+          median_prevailing_wage_usd: a.medPw,
+          median_wage_floor_delta_usd: a.medDelta,
+          latest_decision_date: a.latestDate,
+          sample_job_titles: a.sampleTitle ? [a.sampleTitle] : base.sample_job_titles,
+          sample_worksite_cities: a.sampleCity ? [a.sampleCity] : base.sample_worksite_cities,
+        });
+      }
+
+      const denom = Math.max(totalMatched, 1);
+      const areaSummary: AreaSummaryMetrics =
+        aggs.length === 0
+          ? EMPTY_AREA_SUMMARY
+          : {
+              matching_employers: aggs.length,
+              direct_email_employers: directEmailEmps,
+              new_and_transfer_filings: newAndTransfer,
+              entry_junior_filings: entryJunior,
+              entry_junior_pct: Math.round((1000 * entryJunior) / denom) / 10,
+              bare_minimum_filings: bareMin,
+              bare_minimum_pct: Math.round((1000 * bareMin) / denom) / 10,
+              exemption_60k_filings: ex60k,
+            };
+
+      return c.json(
+        {
+          snapshot_version: meta.snapshot_version,
+          total: aggs.length,
+          limit,
+          offset,
+          zip_found: true,
+          area_summary: areaSummary,
+          items,
+        },
+        200,
+        { ETag: etag, "Cache-Control": "public, max-age=300" }
+      );
+    }
+
+    // Path B: State filter (without ZIP) -> pre-aggregated _data/state_employers/{STATE}.jsonl
+    if (states.length > 0) {
+      const targetStates = states.slice(0, 8);
+      const texts = await Promise.all(
+        targetStates.map((st) => fetchAssetText(c.env, origin, `/_data/state_employers/${st}.jsonl`))
+      );
+      const mergedMap = new Map<string, EmployerSearchRecord>();
+      for (const text of texts) {
+        if (!text) continue;
+        const rows = scanEmployerJsonl(text, {
+          qLow: qParam ? qParam.toLowerCase() : null,
+          socLow: socParam ? socParam.toLowerCase() : null,
+          wageLevels,
+          minScore,
+          maxScore,
+          intentOnly,
+          directEmailOnly,
+          watchlistOnly,
+          minWage,
+        });
+        for (const r of rows) {
+          const prev = mergedMap.get(r.legal_entity_id);
+          if (!prev) {
+            mergedMap.set(r.legal_entity_id, r);
+          } else {
+            prev.matched_filings += r.matched_filings;
+            prev.matched_external_filings += r.matched_external_filings;
+            prev._l12_count = (prev._l12_count ?? 0) + (r._l12_count ?? 0);
+            prev._bare_min_count = (prev._bare_min_count ?? 0) + (r._bare_min_count ?? 0);
+            prev._local_60k_count = (prev._local_60k_count ?? 0) + (r._local_60k_count ?? 0);
+          }
+        }
+      }
+      const matched = [...mergedMap.values()];
+      const areaSummary = computeAreaSummaryFromEmployers(matched);
+      sortEmployers(matched, sortParam);
+      return c.json(
+        {
+          snapshot_version: meta.snapshot_version,
+          total: matched.length,
+          limit,
+          offset,
+          zip_found: true,
+          area_summary: areaSummary,
+          items: matched.slice(offset, offset + limit).map(stripInternalEmployer),
+        },
+        200,
+        { ETag: etag, "Cache-Control": "public, max-age=300" }
+      );
+    }
+
+    // Path C: Nationwide (no state, no ZIP) -> D1 SQL fast-path (0 ms Worker CPU for SQLite scan!)
+    const canTryD1 = !socParam && wageLevels.length === 0;
+    if (canTryD1) {
       const d1Result = await queryEmployersFromD1(c.env, {
         minScore,
         maxScore,
         intentOnly,
         directEmailOnly,
         watchlistOnly,
+        minWage,
+        q: qParam,
         sort: sortParam,
         limit,
         offset,
       });
-
-      if (d1Result !== null) {
+      // Return D1 immediately if unfiltered OR if D1 found matching companies for q (e.g. q=Amazon)
+      if (d1Result !== null && (!qParam || d1Result.total > 0)) {
         return c.json(
           {
             snapshot_version: meta.snapshot_version,
@@ -721,252 +1319,93 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
           { ETag: etag, "Cache-Control": "public, max-age=300" }
         );
       }
-
-      // Fallback when D1 has not yet completed initial seed
-      const empTable = await fetchAssetJson<ColumnarTable>(c.env, origin, "/_data/employers_index.json.gz");
-      const allEmps = (empTable?.rows ?? []).map(rowToEmployerIndexRecord);
-      const filtered = allEmps.filter((e) => {
-        if (e.matched_filings <= 0) return false;
-        if (e.direct_employer_score < minScore || e.direct_employer_score > maxScore) return false;
-        if (intentOnly && e.matched_external_filings <= 0) return false;
-        if (directEmailOnly && !e.poc_email_is_direct) return false;
-        if (watchlistOnly && !e._is_watchlist) return false;
-        return true;
-      });
-
-      let directEmailCount = 0;
-      let newAndTransfer = 0;
-      let totalCert = 0;
-      let entryJunior = 0;
-      let bareMin = 0;
-      let ex60k = 0;
-      for (const e of filtered) {
-        if (e.poc_email_is_direct) directEmailCount += 1;
-        newAndTransfer += e.matched_external_filings;
-        totalCert += e.matched_filings;
-        entryJunior += e._l12_count;
-        bareMin += e._bare_min_count;
-        ex60k += e.exemption_60k_filings;
-      }
-      const denom = Math.max(totalCert, 1);
-      const areaSummary: AreaSummaryMetrics = {
-        matching_employers: filtered.length,
-        direct_email_employers: directEmailCount,
-        new_and_transfer_filings: newAndTransfer,
-        entry_junior_filings: entryJunior,
-        entry_junior_pct: filtered.length > 0 ? Math.round((1000 * entryJunior) / denom) / 10 : 0,
-        bare_minimum_filings: bareMin,
-        bare_minimum_pct: filtered.length > 0 ? Math.round((1000 * bareMin) / denom) / 10 : 0,
-        exemption_60k_filings: ex60k,
-      };
-
-      sortEmployers(filtered, sortParam);
-      const pageItems: EmployerSummaryItem[] = filtered.slice(offset, offset + limit).map((e) => {
-        const { _is_watchlist: _w, _l12_count: _l, _bare_min_count: _b, ...clean } = e;
-        return clean;
-      });
-
-      return c.json(
-        {
-          snapshot_version: meta.snapshot_version,
-          total: filtered.length,
-          limit,
-          offset,
-          zip_found: true,
-          area_summary: areaSummary,
-          items: pageItems,
-        },
-        200,
-        { ETag: etag, "Cache-Control": "public, max-age=300" }
-      );
     }
 
-    // Filtered path: aggregate matching certified filings joined to employers_index
-    const { zipFound, filings } = await queryFilteredFilingsFromShards(c.env, origin, {
-      states,
-      zip5: zip5Param,
-      zipPrefix: zipPrefixParam,
-      radiusMiles,
-      q: qParam,
-      soc: socParam,
-      wageLevels,
-      minScore,
-      maxScore,
-      intentOnly,
-      directEmailOnly,
-      watchlistOnly,
-      minWage,
-      employerId: null,
-      caseStatus: "CERTIFIED",
-    });
+    // Path D: Nationwide role/SOC/job-title search or empty-D1 fallback -> C++ indexOf over compact _data/employers_search.tsv
+    const searchText = await fetchAssetText(c.env, origin, "/_data/employers_search.tsv");
+    const hits = searchText
+      ? scanEmployerSearchTsv(searchText, {
+          qLow: qParam ? qParam.toLowerCase() : null,
+          socLow: socParam ? socParam.toLowerCase() : null,
+          wageLevels,
+          minScore,
+          maxScore,
+          intentOnly,
+          directEmailOnly,
+          watchlistOnly,
+          minWage,
+        })
+      : [];
 
-    if (!zipFound) {
-      return c.json(
-        {
-          snapshot_version: meta.snapshot_version,
-          total: 0,
-          limit,
-          offset,
-          zip_found: false,
-          area_summary: EMPTY_AREA_SUMMARY,
-          items: [],
-        },
-        200,
-        { ETag: etag, "Cache-Control": "public, max-age=300" }
-      );
-    }
-
-    interface AggBucket {
-      matchedFilings: number;
-      matchedExternal: number;
-      l12Count: number;
-      floorCount: number;
-      ex60kCount: number;
-      hasDirectEmail: boolean;
-      wages: number[];
-      pws: number[];
-      deltas: number[];
-      latestDate: string | null;
-      sampleTitle: string | null;
-      sampleCity: string | null;
-    }
-
-    const byEmployer = new Map<string, AggBucket>();
-    for (const f of filings) {
-      let b = byEmployer.get(f.legal_entity_id);
-      if (!b) {
-        b = {
-          matchedFilings: 0,
-          matchedExternal: 0,
-          l12Count: 0,
-          floorCount: 0,
-          ex60kCount: 0,
-          hasDirectEmail: false,
-          wages: [],
-          pws: [],
-          deltas: [],
-          latestDate: f.decision_date,
-          sampleTitle: f.job_title,
-          sampleCity: f.worksite_city && f.worksite_state ? `${f.worksite_city}, ${f.worksite_state}` : null,
-        };
-        byEmployer.set(f.legal_entity_id, b);
-      }
-      b.matchedFilings += 1;
-      if (f.is_external_or_transfer) b.matchedExternal += 1;
-      if (f.pw_wage_level === "I" || f.pw_wage_level === "II") b.l12Count += 1;
-      if (f.at_minimum_floor) b.floorCount += 1;
-      if (f.uses_60k_exemption) b.ex60kCount += 1;
-      if (f.poc_email_is_direct) b.hasDirectEmail = true;
-      if (!f.wage_anomaly) {
-        if (f.annual_offered_wage !== null) b.wages.push(f.annual_offered_wage);
-        if (f.annual_prevailing_wage !== null) b.pws.push(f.annual_prevailing_wage);
-        if (f.wage_floor_delta !== null) b.deltas.push(f.wage_floor_delta);
-      }
-      if (f.decision_date && (!b.latestDate || f.decision_date > b.latestDate)) {
-        b.latestDate = f.decision_date;
-      }
-    }
-
-    if (byEmployer.size === 0) {
-      return c.json(
-        {
-          snapshot_version: meta.snapshot_version,
-          total: 0,
-          limit,
-          offset,
-          zip_found: true,
-          area_summary: EMPTY_AREA_SUMMARY,
-          items: [],
-        },
-        200,
-        { ETag: etag, "Cache-Control": "public, max-age=300" }
-      );
-    }
-
-    const empTable = await fetchAssetJson<ColumnarTable>(c.env, origin, "/_data/employers_index.json.gz");
-    const empMap = new Map<string, EmployerIndexRecord>();
-    for (const row of empTable?.rows ?? []) {
-      const eid = String(row[0]);
-      if (byEmployer.has(eid)) {
-        empMap.set(eid, rowToEmployerIndexRecord(row));
-      }
-    }
-
-    let directEmailEmps = 0;
+    let directEmail = 0;
     let newAndTransfer = 0;
-    let totalMatched = 0;
+    let totalCert = 0;
     let entryJunior = 0;
     let bareMin = 0;
     let ex60k = 0;
-
-    const merged: EmployerSummaryItem[] = [];
-    for (const [eid, agg] of byEmployer.entries()) {
-      const base = empMap.get(eid);
-      if (!base) continue;
-      if (agg.hasDirectEmail) directEmailEmps += 1;
-      newAndTransfer += agg.matchedExternal;
-      totalMatched += agg.matchedFilings;
-      entryJunior += agg.l12Count;
-      bareMin += agg.floorCount;
-      ex60k += agg.ex60kCount;
-
-      merged.push({
-        legal_entity_id: base.legal_entity_id,
-        parent_group_id: base.parent_group_id,
-        display_name: base.display_name,
-        corporate_domain: base.corporate_domain,
-        hq_address: base.hq_address,
-        hq_city: base.hq_city,
-        hq_state: base.hq_state,
-        hq_zip5: base.hq_zip5,
-        poc_name: base.poc_name,
-        poc_title: base.poc_title,
-        poc_email: base.poc_email,
-        poc_email_is_direct: base.poc_email_is_direct,
-        poc_phone: base.poc_phone,
-        primary_naics: base.primary_naics,
-        direct_employer_score: base.direct_employer_score,
-        score_band: base.score_band,
-        watchlist_tags: base.watchlist_tags,
-        matched_filings: agg.matchedFilings,
-        matched_external_filings: agg.matchedExternal,
-        trailing_90d_external_filings: base.trailing_90d_external_filings,
-        trailing_12m_external_filings: base.trailing_12m_external_filings,
-        distinct_worksite_states: base.distinct_worksite_states,
-        level_1_2_share: Math.round((10000 * agg.l12Count) / Math.max(agg.matchedFilings, 1)) / 10000,
-        bare_minimum_share: Math.round((10000 * agg.floorCount) / Math.max(agg.matchedFilings, 1)) / 10000,
-        exemption_60k_filings: base.exemption_60k_filings,
-        median_offered_wage_usd: median(agg.wages),
-        median_prevailing_wage_usd: median(agg.pws),
-        median_wage_floor_delta_usd: median(agg.deltas),
-        latest_decision_date: agg.latestDate,
-        sample_job_titles: agg.sampleTitle ? [agg.sampleTitle] : [],
-        sample_worksite_cities: agg.sampleCity ? [agg.sampleCity] : [],
-      });
+    for (const h of hits) {
+      if (h.directEmail) directEmail += 1;
+      newAndTransfer += h.matchedExternal;
+      totalCert += h.matchedFilings;
+      entryJunior += h.l12Count;
+      bareMin += h.bareMinCount;
+      ex60k += h.ex60k;
     }
+    const denom = Math.max(totalCert, 1);
+    const areaSummary: AreaSummaryMetrics =
+      hits.length === 0
+        ? EMPTY_AREA_SUMMARY
+        : {
+            matching_employers: hits.length,
+            direct_email_employers: directEmail,
+            new_and_transfer_filings: newAndTransfer,
+            entry_junior_filings: entryJunior,
+            entry_junior_pct: Math.round((1000 * entryJunior) / denom) / 10,
+            bare_minimum_filings: bareMin,
+            bare_minimum_pct: Math.round((1000 * bareMin) / denom) / 10,
+            exemption_60k_filings: ex60k,
+          };
 
-    const denom = Math.max(totalMatched, 1);
-    const areaSummary: AreaSummaryMetrics = {
-      matching_employers: merged.length,
-      direct_email_employers: directEmailEmps,
-      new_and_transfer_filings: newAndTransfer,
-      entry_junior_filings: entryJunior,
-      entry_junior_pct: Math.round((1000 * entryJunior) / denom) / 10,
-      bare_minimum_filings: bareMin,
-      bare_minimum_pct: Math.round((1000 * bareMin) / denom) / 10,
-      exemption_60k_filings: ex60k,
-    };
+    hits.sort((a, b) => {
+      switch (sortParam) {
+        case "wage_delta_asc": {
+          const ad = a.medDelta ?? Number.POSITIVE_INFINITY;
+          const bd = b.medDelta ?? Number.POSITIVE_INFINITY;
+          return ad - bd || b.matchedExternal - a.matchedExternal;
+        }
+        case "wage_desc": {
+          const aw = a.medWage ?? Number.NEGATIVE_INFINITY;
+          const bw = b.medWage ?? Number.NEGATIVE_INFINITY;
+          return bw - aw || b.matchedExternal - a.matchedExternal;
+        }
+        case "score_desc":
+          return b.score - a.score || b.matchedExternal - a.matchedExternal;
+        case "exemption_desc":
+          return b.ex60k - a.ex60k || b.matchedFilings - a.matchedFilings;
+        default:
+          return b.matchedExternal - a.matchedExternal || b.matchedFilings - a.matchedFilings || b.score - a.score;
+      }
+    });
 
-    sortEmployers(merged, sortParam);
+    const pageHits = hits.slice(offset, offset + limit);
+    const hydrated = await hydrateEmployerSummariesByIds(
+      c.env,
+      origin,
+      pageHits.map((h) => h.eid)
+    );
+    const items = pageHits
+      .map((h) => hydrated.get(h.eid))
+      .filter((item): item is EmployerSummaryItem => item !== undefined);
+
     return c.json(
       {
         snapshot_version: meta.snapshot_version,
-        total: merged.length,
+        total: hits.length,
         limit,
         offset,
         zip_found: true,
         area_summary: areaSummary,
-        items: merged.slice(offset, offset + limit),
+        items,
       },
       200,
       { ETag: etag, "Cache-Control": "public, max-age=300" }
@@ -985,14 +1424,14 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
       });
     }
 
-    const nibble = employerId.length > 0 ? employerId[0].toLowerCase() : "0";
-    if (!/^[0-9a-f]$/.test(nibble)) {
+    const prefix2 = employerId.length >= 2 ? employerId.slice(0, 2).toLowerCase() : "";
+    if (!/^[0-9a-f]{2}$/.test(prefix2)) {
       return c.json({ detail: `Employer '${employerId}' not found.` }, 404);
     }
     const shard = await fetchAssetJson<Record<string, EmployerDossier>>(
       c.env,
       origin,
-      `/_data/dossiers/${nibble}.json.gz`
+      `/_data/dossiers/${prefix2}.json`
     );
     const dossier = shard?.[employerId];
     if (!dossier) {
@@ -1013,8 +1452,33 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
       return c.json(dossier, 200, { ETag: etag, "Cache-Control": "public, max-age=300" });
     }
 
-    // Re-scope dossier breakdowns to active geographic filter
-    const { filings } = await queryFilteredFilingsFromShards(c.env, origin, {
+    // Geo-scoped dossier: fetch ONLY this employer's line from _data/emp_filings/{prefix2}.jsonl (1 subrequest!)
+    const geoBox = {
+      centerLat: null as number | null,
+      centerLon: null as number | null,
+      minLat: -90,
+      maxLat: 90,
+      minLon: -180,
+      maxLon: 180,
+    };
+    if (zip5Param && radiusMiles && radiusMiles > 0) {
+      const coords = await lookupZctaCoords(c.env, origin, zip5Param);
+      if (coords) {
+        geoBox.centerLat = coords[0];
+        geoBox.centerLon = coords[1];
+        const latDelta = radiusMiles / 69.0;
+        const cosLat = Math.max(Math.cos((coords[0] * Math.PI) / 180), 0.1);
+        const lonDelta = radiusMiles / (69.172 * cosLat);
+        geoBox.minLat = coords[0] - latDelta;
+        geoBox.maxLat = coords[0] + latDelta;
+        geoBox.minLon = coords[1] - lonDelta;
+        geoBox.maxLon = coords[1] + lonDelta;
+      }
+    }
+
+    const empFilingsText = await fetchAssetText(c.env, origin, `/_data/emp_filings/${prefix2}.jsonl`);
+    const rawTuples = empFilingsText ? extractKeyedLinePayload<unknown[][]>(empFilingsText, employerId) ?? [] : [];
+    const filterSpec: FilingFilterSpec = {
       states,
       zip5: zip5Param,
       zipPrefix: null,
@@ -1030,7 +1494,15 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
       minWage: null,
       employerId,
       caseStatus: "CERTIFIED",
-    });
+    };
+
+    const filings: InternalFiling[] = [];
+    for (const tup of rawTuples) {
+      const f = rowToInternalFiling(tup);
+      if (matchesFilingFilter(f, filterSpec, geoBox, null, null, null)) {
+        filings.push(f);
+      }
+    }
 
     const wlCounts = new Map<string, number>();
     const roleMap = new Map<
@@ -1210,7 +1682,7 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
           .filter(Boolean)
       : [];
 
-    const { zipFound, filings } = await queryFilteredFilingsFromShards(c.env, origin, {
+    const spec: FilingFilterSpec = {
       states,
       zip5: zip5Param,
       zipPrefix: zipPrefixParam,
@@ -1226,7 +1698,50 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
       minWage,
       employerId,
       caseStatus,
-    });
+    };
+
+    let zipFound = true;
+    let filings: InternalFiling[] = [];
+
+    if (employerId && employerId.length >= 2) {
+      const prefix2 = employerId.slice(0, 2).toLowerCase();
+      const text = await fetchAssetText(c.env, origin, `/_data/emp_filings/${prefix2}.jsonl`);
+      const tups = text ? extractKeyedLinePayload<unknown[][]>(text, employerId) ?? [] : [];
+      const geoBox = { centerLat: null, centerLon: null, minLat: -90, maxLat: 90, minLon: -180, maxLon: 180 };
+      const qLow = qParam ? qParam.toLowerCase() : null;
+      const socLow = socParam ? socParam.toLowerCase() : null;
+      const levelSet = wageLevels.length > 0 ? new Set(wageLevels) : null;
+      for (const tup of tups) {
+        const f = rowToInternalFiling(tup);
+        if (matchesFilingFilter(f, spec, geoBox, qLow, socLow, levelSet)) filings.push(f);
+      }
+    } else if (zip5Param || zipPrefixParam) {
+      const geoRes = await queryFilingsByGeoShards(c.env, origin, spec);
+      zipFound = geoRes.zipFound;
+      filings = geoRes.filings;
+    } else if (states.length > 0) {
+      const pagesManifest =
+        (await fetchAssetJson<Record<string, number>>(c.env, origin, "/_data/state_pages_manifest.json")) ?? {};
+      const geoBox = { centerLat: null, centerLon: null, minLat: -90, maxLat: 90, minLon: -180, maxLon: 180 };
+      const pagePaths: string[] = [];
+      for (const st of states.slice(0, 4)) {
+        const totalPages = Math.min(pagesManifest[st] ?? 0, Math.ceil(MAX_STATE_PAGES_SCAN / Math.min(states.length, 4)));
+        for (let p = 0; p < totalPages; p += 1) {
+          pagePaths.push(`/_data/state_pages/${st}_${p}.jsonl`);
+        }
+      }
+      const texts = await Promise.all(pagePaths.slice(0, MAX_STATE_PAGES_SCAN).map((p) => fetchAssetText(c.env, origin, p)));
+      for (const text of texts) {
+        if (text) scanFilingJsonlText(text, spec, geoBox, filings);
+      }
+    } else {
+      const geoBox = { centerLat: null, centerLon: null, minLat: -90, maxLat: 90, minLon: -180, maxLon: 180 };
+      const pagePaths = Array.from({ length: MAX_RECENT_PAGES_SCAN }, (_, i) => `/_data/filings_recent/${i}.jsonl`);
+      const texts = await Promise.all(pagePaths.map((p) => fetchAssetText(c.env, origin, p)));
+      for (const text of texts) {
+        if (text) scanFilingJsonlText(text, spec, geoBox, filings);
+      }
+    }
 
     if (!zipFound) {
       if (format === "csv") {
@@ -1315,8 +1830,33 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
   return app;
 }
 
-function envFrom(c: { env: Env }): Env {
-  return c.env;
+function computeAreaSummaryFromEmployers(items: EmployerSearchRecord[]): AreaSummaryMetrics {
+  if (items.length === 0) return EMPTY_AREA_SUMMARY;
+  let directEmail = 0;
+  let newAndTransfer = 0;
+  let totalCert = 0;
+  let entryJunior = 0;
+  let bareMin = 0;
+  let ex60k = 0;
+  for (const e of items) {
+    if (e._local_has_direct_email ?? e.poc_email_is_direct) directEmail += 1;
+    newAndTransfer += e.matched_external_filings;
+    totalCert += e.matched_filings;
+    entryJunior += e._l12_count ?? 0;
+    bareMin += e._bare_min_count ?? 0;
+    ex60k += e._local_60k_count ?? e.exemption_60k_filings;
+  }
+  const denom = Math.max(totalCert, 1);
+  return {
+    matching_employers: items.length,
+    direct_email_employers: directEmail,
+    new_and_transfer_filings: newAndTransfer,
+    entry_junior_filings: entryJunior,
+    entry_junior_pct: Math.round((1000 * entryJunior) / denom) / 10,
+    bare_minimum_filings: bareMin,
+    bare_minimum_pct: Math.round((1000 * bareMin) / denom) / 10,
+    exemption_60k_filings: ex60k,
+  };
 }
 
 function sortEmployers(items: EmployerSummaryItem[], sort: string): void {
@@ -1354,6 +1894,8 @@ async function queryEmployersFromD1(
     intentOnly: boolean;
     directEmailOnly: boolean;
     watchlistOnly: boolean;
+    minWage: number | null;
+    q: string | null;
     sort: string;
     limit: number;
     offset: number;
@@ -1366,10 +1908,18 @@ async function queryEmployersFromD1(
     }
 
     const clauses = ["direct_employer_score BETWEEN ? AND ?", "certified_filings > 0"];
-    const params: Array<number> = [opts.minScore, opts.maxScore];
+    const params: Array<number | string> = [opts.minScore, opts.maxScore];
     if (opts.intentOnly) clauses.push("certified_external_filings > 0");
     if (opts.directEmailOnly) clauses.push("poc_email_is_direct = 1");
     if (opts.watchlistOnly) clauses.push("is_watchlist = 1");
+    if (opts.minWage !== null) {
+      clauses.push("median_offered_wage_usd IS NOT NULL AND median_offered_wage_usd >= ?");
+      params.push(opts.minWage);
+    }
+    if (opts.q) {
+      clauses.push("LOWER(summary_json) LIKE ?");
+      params.push(`%${opts.q.toLowerCase()}%`);
+    }
     const whereSql = clauses.join(" AND ");
 
     const orderMap: Record<string, string> = {

@@ -182,7 +182,16 @@ jobs:
 
           base = os.environ["WORKER_URL"]
           headers = {"User-Agent": "LocalHire-CI-Smoke/1.0"}
-          for path in ("/", "/api/v1/health", "/api/v1/meta", "/api/v1/employers?limit=5"):
+          smoke_paths = (
+              "/",
+              "/api/v1/health",
+              "/api/v1/meta",
+              "/api/v1/employers?limit=5",
+              "/api/v1/employers?q=Amazon&min_score=70&intent_only=false&sort=intent_desc&limit=30&offset=0",
+              "/api/v1/employers?zip5=91367&limit=5",
+          )
+          first_eid = None
+          for path in smoke_paths:
               last_err = None
               for attempt in range(3):
                   try:
@@ -195,6 +204,9 @@ jobs:
                               data = json.loads(body)
                               if path == "/api/v1/health":
                                   assert data.get("status") == "ok"
+                              if path.startswith("/api/v1/employers?q=Amazon"):
+                                  assert data.get("total", 0) > 0, "Expected Amazon search matches"
+                                  first_eid = data["items"][0]["legal_entity_id"]
                           last_err = None
                           break
                   except Exception as exc:
@@ -202,6 +214,10 @@ jobs:
                       time.sleep(2)
               if last_err is not None:
                   raise last_err
+          if first_eid:
+              req = urllib.request.Request(f"{base}/api/v1/employers/{first_eid}?zip5=91367", headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  assert resp.status == 200, f"Geo-scoped dossier returned {resp.status}"
           print("Live production smoke checks passed.")
           PY
           then
