@@ -86,6 +86,7 @@ jobs:
         with:
           name: cloudflare-assets
           path: .cloudflare-assets
+          include-hidden-files: true
           retention-days: 3
 
   deploy-preview:
