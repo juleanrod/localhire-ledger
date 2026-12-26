@@ -3,3 +3,6 @@
 
 /_data/*
   Cache-Control: public, max-age=3600
+
+/og-preview.png
+  Cache-Control: public, max-age=86400
