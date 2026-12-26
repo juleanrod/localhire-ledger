@@ -1902,8 +1902,8 @@ async function queryEmployersFromD1(
   }
 ): Promise<{ total: number; areaSummary: AreaSummaryMetrics; items: EmployerSummaryItem[] } | null> {
   try {
-    const countCheck = await env.DB.prepare("SELECT COUNT(*) AS n FROM dim_employer").first<{ n: number }>();
-    if (!countCheck || Number(countCheck.n) === 0) {
+    const hasRow = await env.DB.prepare("SELECT 1 AS n FROM dim_employer LIMIT 1").first<{ n: number }>();
+    if (!hasRow) {
       return null;
     }
 
