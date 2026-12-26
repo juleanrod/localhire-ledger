@@ -20,7 +20,10 @@ from backend.scoring.pii_guard import PiiLeakError, assert_parquet_pii_free
 
 
 def _active_snapshot_dir() -> Path:
-    latest = json.loads((SNAPSHOTS_DIR / "latest.json").read_text())
+    latest_path = SNAPSHOTS_DIR / "latest.json"
+    if not latest_path.exists():
+        pytest.skip("Local data/snapshots/latest.json not present in CI environment.")
+    latest = json.loads(latest_path.read_text())
     return SNAPSHOTS_DIR / latest["path"]
 
 

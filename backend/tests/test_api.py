@@ -14,6 +14,8 @@ from backend.scoring.pii_guard import FORBIDDEN_COLUMN_SUBSTRINGS
 
 @pytest.fixture(scope="module")
 def client() -> TestClient:
+    if not (SNAPSHOTS_DIR / "latest.json").exists():
+        pytest.skip("Local data/snapshots/latest.json not present in CI environment.")
     app = create_app(SNAPSHOTS_DIR)
     with TestClient(app) as tc:
         yield tc
