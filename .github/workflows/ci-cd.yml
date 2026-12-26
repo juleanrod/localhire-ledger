@@ -178,18 +178,30 @@ jobs:
 
           # Live smoke verification + automatic rollback on failure
           if ! python3 - <<'PY'
-          import json, os, re, urllib.request
+          import json, os, re, time, urllib.request
 
           base = os.environ["WORKER_URL"]
+          headers = {"User-Agent": "LocalHire-CI-Smoke/1.0"}
           for path in ("/", "/api/v1/health", "/api/v1/meta", "/api/v1/employers?limit=5"):
-              with urllib.request.urlopen(base + path, timeout=20) as resp:
-                  assert resp.status == 200, f"{path} returned {resp.status}"
-                  body = resp.read().decode("utf-8")
-                  if path.startswith("/api/"):
-                      assert not re.search(r'"[^"]*(?:fein|attorney|preparer)[^"]*"\s*:', body, re.I), f"Forbidden key in {path}"
-                      data = json.loads(body)
-                      if path == "/api/v1/health":
-                          assert data.get("status") == "ok"
+              last_err = None
+              for attempt in range(3):
+                  try:
+                      req = urllib.request.Request(base + path, headers=headers)
+                      with urllib.request.urlopen(req, timeout=20) as resp:
+                          assert resp.status == 200, f"{path} returned {resp.status}"
+                          body = resp.read().decode("utf-8")
+                          if path.startswith("/api/"):
+                              assert not re.search(r'"[^"]*(?:fein|attorney|preparer)[^"]*"\s*:', body, re.I), f"Forbidden key in {path}"
+                              data = json.loads(body)
+                              if path == "/api/v1/health":
+                                  assert data.get("status") == "ok"
+                          last_err = None
+                          break
+                  except Exception as exc:
+                      last_err = exc
+                      time.sleep(2)
+              if last_err is not None:
+                  raise last_err
           print("Live production smoke checks passed.")
           PY
           then
