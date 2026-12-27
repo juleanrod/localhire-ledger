@@ -7,11 +7,16 @@ import sqlite3
 import tarfile
 from pathlib import Path
 
+import pytest
+
 from backend.config import ROOT_DIR, SNAPSHOTS_DIR
+from backend.export import cloudflare_bundle as cb
 from backend.export.cloudflare_bundle import (
+    check_d1_upstream_status,
     export_cloudflare_bundle,
     iter_d1_employer_statements,
     iter_d1_filing_statements,
+    sync_d1_http,
 )
 
 
@@ -80,3 +85,114 @@ def test_cloudflare_bundle_export_and_sqlite_parity(tmp_path: Path) -> None:
         assert db.execute("SELECT COUNT(*) FROM lca_filings").fetchone()[0] == fil_cnt
     finally:
         db.close()
+
+
+def test_check_d1_upstream_status_matches_fingerprint_and_bootstraps_quarters(monkeypatch: pytest.MonkeyPatch) -> None:
+    remote_fp = {
+        "fingerprint": "a1b2c3d4e5f6",
+        "snapshot_version": "v_FY2026Q4_FY2025Q4_a1b2c3d4e5f6",
+        "quarters": ["FY2026_Q4", "FY2025_Q4"],
+        "files": [],
+    }
+
+    # Case 1: Bootstrap match against existing timestamped snapshot with same fiscal quarters
+    def fake_query_bootstrap(_acc: str, _db: str, _tok: str, sql: str) -> dict:
+        if "FROM sync_state" in sql:
+            return {
+                "result": [
+                    {
+                        "results": [
+                            {
+                                "snapshot_version": "v20261226_120827",
+                                "employers_loaded": 36204,
+                                "employers_total": 36204,
+                                "manifest_json": "{}",
+                            }
+                        ]
+                    }
+                ]
+            }
+        return {
+            "result": [
+                {
+                    "results": [
+                        {
+                            "snapshot_version": "v20261226_120827",
+                            "payload_json": json.dumps({"fiscal_quarters_loaded": ["FY2026_Q4", "FY2025_Q4"]}),
+                        }
+                    ]
+                }
+            ]
+        }
+
+    monkeypatch.setattr(cb, "_d1_http_query", fake_query_bootstrap)
+    res_boot = check_d1_upstream_status("acc", "db", "tok", remote_fp)
+    assert res_boot["up_to_date"] is True
+    assert res_boot["reason"] == "quarters_bootstrap_match"
+
+    # Case 2: New quarter published on DOL -> up_to_date is False
+    remote_new_q = {
+        **remote_fp,
+        "fingerprint": "ffffffffffff",
+        "snapshot_version": "v_FY2027Q1_FY2026Q4_ffffffffffff",
+        "quarters": ["FY2027_Q1", "FY2026_Q4"],
+    }
+    res_new = check_d1_upstream_status("acc", "db", "tok", remote_new_q)
+    assert res_new["up_to_date"] is False
+    assert res_new["reason"] == "new_dol_release_detected"
+
+
+def test_sync_d1_http_skips_when_already_synced_and_honors_daily_account_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_meta = {
+        "snapshot_version": "v_FY2026Q4_FY2025Q4_a1b2c3d4e5f6",
+        "resolved_employer_count": 36204,
+        "total_unique_filings": 237122,
+        "fiscal_quarters_loaded": ["FY2026_Q4", "FY2025_Q4"],
+    }
+    monkeypatch.setattr(cb, "_resolve_active_snapshot", lambda _d: (tmp_path, fake_meta))
+
+    # Case 1: Already synced for same snapshot_version -> 0 writes, never executes INSERT
+    executed_sqls: list[str] = []
+
+    def fake_query_synced(_acc: str, _db: str, _tok: str, sql: str) -> dict:
+        executed_sqls.append(sql)
+        if "SELECT" in sql:
+            return {
+                "result": [
+                    {
+                        "results": [
+                            {
+                                "snapshot_version": fake_meta["snapshot_version"],
+                                "employers_loaded": 36204,
+                                "filings_loaded": 0,
+                                "filings_complete": 1,
+                            }
+                        ]
+                    }
+                ]
+            }
+        raise AssertionError(f"Unexpected write SQL when already synced: {sql}")
+
+    monkeypatch.setattr(cb, "_d1_http_query", fake_query_synced)
+    res_skip = sync_d1_http("acc", "db", "tok", tmp_path)
+    assert res_skip["skipped_already_synced"] is True
+    assert res_skip["rows_written_this_run"] == 0
+    assert len(executed_sqls) == 1
+
+    # Case 2: New snapshot version, but daily account cap already reached -> pauses with 0 writes
+    executed_sqls.clear()
+
+    def fake_query_empty(_acc: str, _db: str, _tok: str, sql: str) -> dict:
+        executed_sqls.append(sql)
+        if "SELECT" in sql:
+            return {"result": [{"results": []}]}
+        raise AssertionError(f"Unexpected write SQL when daily cap exceeded: {sql}")
+
+    monkeypatch.setattr(cb, "_d1_http_query", fake_query_empty)
+    monkeypatch.setattr(cb, "get_today_d1_rows_written", lambda _acc, _tok: 92_000)
+    res_paused = sync_d1_http("acc", "db", "tok", tmp_path, daily_account_cap=90_000)
+    assert res_paused["paused_daily_quota"] is True
+    assert res_paused["rows_written_this_run"] == 0
+    assert len(executed_sqls) == 1

@@ -8,7 +8,7 @@ Public, zero-login civic labor transparency platform built from U.S. Department 
 - `worker/` — Cloudflare Workers TypeScript (`Hono`) edge API serving `/api/v1/*` on the same origin as the React SPA via Cloudflare D1 + Workers Static Assets (`wrangler.jsonc`, `migrations/0001_init.sql`).
 - `frontend/` — Vite + React 19 + TypeScript (strict) + Tailwind CSS v4 Light-Only Civic Data Ledger UI with native `<dialog>`, top-layer `popover="manual"` `<Select>`, sticky container-query tables, browser-local Outreach Tracker, and interactive Public Field Manual.
 - `scripts/` — Federal dataset discovery/downloader (`download_federal_data.py`), empirical profiler (`profile_dol_data.py`), and anti-slop static quality gate (`sloplint.mjs`).
-- `.github/workflows/` — Automated CI/CD (`ci-cd.yml`) and scheduled daily DOL DataOps + quota-safe D1 sync (`dol-data-sync.yml`).
+- `.github/workflows/` — Automated CI/CD (`ci-cd.yml`) and scheduled monthly DOL DataOps + quota-safe D1 sync (`dol-data-sync.yml`).
 - `docs/` — Executive summary, PRD, functional requirements, bottom-up architecture plan, and frontend UI engineering standards.
 
 > **Note:** Raw DOL disclosure spreadsheets, Census archives, staging Parquets, and compiled snapshots live in `data/` and are intentionally excluded from version control (`.gitignore`) so raw unredacted FEINs and outside attorney/preparer columns are never committed.

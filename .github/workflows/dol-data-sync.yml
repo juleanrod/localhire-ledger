@@ -2,7 +2,8 @@ name: DataOps — Scheduled DOL LCA Sync & Quota-Safe D1 Seed
 
 on:
   schedule:
-    - cron: "0 6 * * *"
+    # Monthly on the 1st at 06:00 UTC (DOL OFLC publishes LCA disclosures quarterly)
+    - cron: "0 6 1 * *"
   workflow_dispatch:
     inputs:
       force_rebuild:
@@ -38,7 +39,35 @@ jobs:
       - name: Install Python backend dependencies
         run: pip install -e ".[dev]"
 
+      - name: Pre-flight check DOL release fingerprint against D1
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python -m backend.cli check-upstream \
+            --trailing-fys 2 \
+            --latest-quarter-only \
+            --database-name localhire-db \
+            --github-output "$GITHUB_OUTPUT" | tee /tmp/preflight.json
+          if ! gh release view data-latest >/dev/null 2>&1; then
+            echo "up_to_date=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Record zero-write skip summary when DOL dataset is unchanged
+        if: steps.preflight.outputs.up_to_date == 'true' && inputs.force_rebuild != 'true'
+        run: |
+          {
+            echo "### DOL DataOps Pre-Flight: Up to Date (0 D1 Writes)"
+            echo "No new quarterly DOL release detected; skipped download, snapshot rebuild, and D1 writes."
+            echo '```json'
+            cat /tmp/preflight.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check DOL OFLC portal & download changed quarterly files
+        if: steps.preflight.outputs.up_to_date != 'true' || inputs.force_rebuild == 'true'
         env:
           LOCALHIRE_ENTITY_SALT: ${{ secrets.LOCALHIRE_ENTITY_SALT }}
         run: |
@@ -46,13 +75,15 @@ jobs:
           python -m backend.cli sync --trailing-fys 2 --latest-quarter-only
 
       - name: Compile PII-guarded Parquet snapshot & verify tests
+        if: steps.preflight.outputs.up_to_date != 'true' || inputs.force_rebuild == 'true'
         env:
           LOCALHIRE_ENTITY_SALT: ${{ secrets.LOCALHIRE_ENTITY_SALT }}
         run: |
-          python -m backend.cli build-snapshot
+          python -m backend.cli build-snapshot --version "${{ steps.preflight.outputs.snapshot_version }}"
           pytest -v
 
-      - name: Export gzipped Cloudflare shards & update data-latest release
+      - name: Export Cloudflare shards & update data-latest release
+        if: steps.preflight.outputs.up_to_date != 'true' || inputs.force_rebuild == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -70,6 +101,8 @@ jobs:
           fi
 
       - name: Quota-safe incremental sync to Cloudflare D1
+        id: d1_sync
+        if: steps.preflight.outputs.up_to_date != 'true' || inputs.force_rebuild == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -79,7 +112,10 @@ jobs:
             echo "CLOUDFLARE_API_TOKEN not set; published data-latest release shards and skipped remote D1 sync." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          python -m backend.cli sync-d1 --database-name localhire-db --max-writes "$MAX_D1_WRITES" | tee /tmp/d1_sync.json
+          python -m backend.cli sync-d1 \
+            --database-name localhire-db \
+            --max-writes "$MAX_D1_WRITES" \
+            --dol-fingerprint "${{ steps.preflight.outputs.dol_fingerprint }}" | tee /tmp/d1_sync.json
           {
             echo "### DOL DataOps & Cloudflare D1 Sync"
             echo '```json'
@@ -88,9 +124,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Trigger CI/CD deploy to publish refreshed static shards
-        if: env.CLOUDFLARE_API_TOKEN != ''
+        if: steps.d1_sync.outcome == 'success' && (steps.preflight.outputs.up_to_date != 'true' || inputs.force_rebuild == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           gh workflow run ci-cd.yml --ref main || true

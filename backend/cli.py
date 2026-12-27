@@ -12,12 +12,14 @@ import uvicorn
 
 from backend.config import MANIFEST_PATH, PROC_DIR, RAW_DIR, ROOT_DIR, SNAPSHOTS_DIR
 from backend.export.cloudflare_bundle import (
+    check_d1_upstream_status,
     export_cloudflare_bundle,
+    find_d1_database_id,
     resolve_or_create_d1_database,
     sync_d1_http,
 )
 from backend.ingestion.calamine_stream import stream_xlsx_to_staging_parquet
-from backend.ingestion.manifest import check_and_sync_manifest
+from backend.ingestion.manifest import check_and_sync_manifest, compute_remote_dol_fingerprint
 from backend.scoring.build_snapshot import build_serving_snapshot
 
 
@@ -96,6 +98,34 @@ def cmd_export_cloudflare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check_upstream(args: argparse.Namespace) -> int:
+    remote_fp = compute_remote_dol_fingerprint(
+        trailing_fys=args.trailing_fys,
+        all_quarters=not args.latest_quarter_only,
+    )
+    account_id = args.account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+    api_token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
+    if account_id and api_token:
+        db_id = (
+            args.database_id
+            or os.environ.get("CLOUDFLARE_D1_DATABASE_ID", "")
+            or find_d1_database_id(account_id, args.database_name, api_token)
+        )
+        status = check_d1_upstream_status(account_id, db_id, api_token, remote_fp)
+    else:
+        status = {"up_to_date": False, "reason": "no_cloudflare_credentials", **remote_fp}
+
+    if args.github_output:
+        out_path = Path(args.github_output)
+        with out_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"up_to_date={'true' if status['up_to_date'] else 'false'}\n")
+            fh.write(f"snapshot_version={status['snapshot_version']}\n")
+            fh.write(f"dol_fingerprint={status['fingerprint']}\n")
+
+    print(json.dumps(status, indent=2))
+    return 0
+
+
 def cmd_sync_d1(args: argparse.Namespace) -> int:
     account_id = args.account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
     database_id = args.database_id or os.environ.get("CLOUDFLARE_D1_DATABASE_ID", "")
@@ -110,6 +140,8 @@ def cmd_sync_d1(args: argparse.Namespace) -> int:
         api_token=api_token,
         snapshots_dir=SNAPSHOTS_DIR,
         max_writes=args.max_writes,
+        include_filings=args.include_filings,
+        dol_fingerprint=args.dol_fingerprint,
     )
     print(json.dumps(summary, indent=2))
     return 0
@@ -142,11 +174,22 @@ def main() -> int:
     p_cf.add_argument("--archive", default=None, help="Optional .tar.gz path for _data shards release asset")
     p_cf.set_defaults(func=cmd_export_cloudflare)
 
+    p_chk = sub.add_parser("check-upstream", help="Compare DOL HTTP HEAD fingerprint against live D1 (0 writes)")
+    p_chk.add_argument("--trailing-fys", type=int, default=2)
+    p_chk.add_argument("--latest-quarter-only", action="store_true")
+    p_chk.add_argument("--account-id", default=None)
+    p_chk.add_argument("--database-id", default=None)
+    p_chk.add_argument("--database-name", default="localhire-db")
+    p_chk.add_argument("--github-output", default=None)
+    p_chk.set_defaults(func=cmd_check_upstream)
+
     p_d1 = sub.add_parser("sync-d1", help="Quota-safe incremental sync of active snapshot into Cloudflare D1")
     p_d1.add_argument("--account-id", default=None)
     p_d1.add_argument("--database-id", default=None)
     p_d1.add_argument("--database-name", default="localhire-db")
     p_d1.add_argument("--max-writes", type=int, default=88_000)
+    p_d1.add_argument("--include-filings", action="store_true", help="Also sync lca_filings rows into D1")
+    p_d1.add_argument("--dol-fingerprint", default=None, help="Remote DOL HTTP HEAD fingerprint to store in sync_state")
     p_d1.set_defaults(func=cmd_sync_d1)
 
     args = parser.parse_args()

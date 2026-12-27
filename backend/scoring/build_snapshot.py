@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime, timezone
@@ -51,6 +52,25 @@ def _canonical_projection_sql(parquet_path: Path) -> str:
     return f"SELECT {', '.join(select_exprs)} FROM read_parquet('{pq_escaped}')"
 
 
+def _deterministic_snapshot_version(staging_parquets: list[Path]) -> str:
+    """Compute a deterministic content-based version tag from staging Parquet metadata."""
+    sorted_pqs = sorted(staging_parquets, key=lambda p: p.name, reverse=True)
+    records = []
+    for p in sorted_pqs:
+        md = pq.read_metadata(str(p))
+        records.append(
+            {
+                "name": p.name,
+                "quarter": _fiscal_quarter_label(p),
+                "rows": int(md.num_rows),
+                "cols": int(md.num_columns),
+            }
+        )
+    digest = hashlib.sha256(json.dumps(records, separators=(",", ":")).encode("utf-8")).hexdigest()[:12]
+    q_slug = "_".join(r["quarter"].replace("_", "") for r in records[:4]) or "DOL"
+    return f"v_{q_slug}_{digest}"
+
+
 def build_serving_snapshot(
     staging_parquets: list[Path],
     zcta_txt: Path,
@@ -63,7 +83,7 @@ def build_serving_snapshot(
     if not staging_parquets:
         raise ValueError("At least one staging Parquet file is required to build a snapshot.")
 
-    version = snapshot_version or datetime.now(timezone.utc).strftime("v%Y%m%d_%H%M%S")
+    version = snapshot_version or _deterministic_snapshot_version(staging_parquets)
     snap_dir = snapshots_dir / version
     snap_dir.mkdir(parents=True, exist_ok=True)
 

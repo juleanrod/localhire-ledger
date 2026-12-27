@@ -10,6 +10,7 @@ import pytest
 
 from backend.ingestion.manifest import (
     check_and_sync_manifest,
+    compute_remote_dol_fingerprint,
     discover_dol_releases_from_html,
 )
 from backend.ingestion.schema_contract import (
@@ -105,6 +106,56 @@ def test_manifest_sync_skips_unchanged_etags(tmp_path: Path) -> None:
     assert res.status == "NO_CHANGES"
     assert res.downloaded_files == []
     assert res.skipped_files == ["LCA_Disclosure_Data_FY2026_Q4.xlsx"]
+
+
+def test_compute_remote_dol_fingerprint_is_deterministic_and_detects_etag_change() -> None:
+    html = """
+    <a href="/media/LCA_Disclosure_Data_FY2026_Q4.xlsx">FY26 Q4</a>
+    <a href="/media/LCA_Disclosure_Data_FY2025_Q4.xlsx">FY25 Q4</a>
+    """
+    heads_v1 = {
+        "https://www.dol.gov/media/LCA_Disclosure_Data_FY2026_Q4.xlsx": {
+            "etag": '"e1"',
+            "last_modified": "Thu, 12 Nov 2026 14:46:23 GMT",
+            "bytes": 80152538,
+        },
+        "https://www.dol.gov/media/LCA_Disclosure_Data_FY2025_Q4.xlsx": {
+            "etag": '"e2"',
+            "last_modified": "Mon, 03 Nov 2025 12:00:00 GMT",
+            "bytes": 75000000,
+        },
+    }
+    fp1 = compute_remote_dol_fingerprint(
+        trailing_fys=2,
+        all_quarters=False,
+        fetch_html_fn=lambda _u: html,
+        head_fn=lambda u: heads_v1[u],
+    )
+    fp2 = compute_remote_dol_fingerprint(
+        trailing_fys=2,
+        all_quarters=False,
+        fetch_html_fn=lambda _u: html,
+        head_fn=lambda u: heads_v1[u],
+    )
+    assert fp1["fingerprint"] == fp2["fingerprint"]
+    assert fp1["snapshot_version"] == fp2["snapshot_version"]
+    assert fp1["quarters"] == ["FY2026_Q4", "FY2025_Q4"]
+    assert fp1["snapshot_version"].startswith("v_FY2026Q4_FY2025Q4_")
+
+    heads_v2 = dict(heads_v1)
+    heads_v2["https://www.dol.gov/media/LCA_Disclosure_Data_FY2026_Q4.xlsx"] = {
+        "etag": '"e1-updated"',
+        "last_modified": "Fri, 13 Nov 2026 14:46:23 GMT",
+        "bytes": 80152999,
+    }
+    fp3 = compute_remote_dol_fingerprint(
+        trailing_fys=2,
+        all_quarters=False,
+        fetch_html_fn=lambda _u: html,
+        head_fn=lambda u: heads_v2[u],
+    )
+    assert fp3["fingerprint"] != fp1["fingerprint"]
+    assert fp3["snapshot_version"] != fp1["snapshot_version"]
 
 
 def test_zcta_loader_supports_pipe_and_tab_delimiters(tmp_path: Path) -> None:

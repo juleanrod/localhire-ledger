@@ -1210,8 +1210,8 @@ def iter_d1_filing_statements(
         yield cur_offset, len(chunk), prefix + ",".join(chunk) + ";"
 
 
-def resolve_or_create_d1_database(account_id: str, database_name: str, api_token: str) -> str:
-    """Resolve an existing D1 database UUID by name, or create it automatically."""
+def find_d1_database_id(account_id: str, database_name: str, api_token: str) -> str | None:
+    """Look up an existing D1 database UUID by name without creating one."""
     base_url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/d1/database"
     headers = {
         "Authorization": f"Bearer {api_token}",
@@ -1223,7 +1223,20 @@ def resolve_or_create_d1_database(account_id: str, database_name: str, api_token
     for db in data.get("result") or []:
         if db.get("name") == database_name and db.get("uuid"):
             return str(db["uuid"])
+    return None
 
+
+def resolve_or_create_d1_database(account_id: str, database_name: str, api_token: str) -> str:
+    """Resolve an existing D1 database UUID by name, or create it automatically."""
+    existing = find_d1_database_id(account_id, database_name, api_token)
+    if existing:
+        return existing
+
+    base_url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/d1/database"
+    headers = {
+        "Authorization": f"Bearer {api_token}",
+        "Content-Type": "application/json",
+    }
     create_body = json.dumps({"name": database_name, "primary_location_hint": "wnam"}).encode("utf-8")
     create_req = urllib.request.Request(base_url, data=create_body, method="POST", headers=headers)
     with urllib.request.urlopen(create_req, timeout=30) as resp:
@@ -1231,6 +1244,33 @@ def resolve_or_create_d1_database(account_id: str, database_name: str, api_token
     if not created.get("success") or not (created.get("result") or {}).get("uuid"):
         raise RuntimeError(f"Failed to create D1 database '{database_name}': {created.get('errors')}")
     return str(created["result"]["uuid"])
+
+
+def get_today_d1_rows_written(account_id: str, api_token: str) -> int | None:
+    """Return total account-wide D1 rows_written since 00:00:00 UTC today, or None if unavailable."""
+    now = datetime.now(timezone.utc)
+    since = now.replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    until = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    url = (
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
+        f"/d1/insights/databases?since={since}&until={until}"
+    )
+    req = urllib.request.Request(
+        url,
+        method="GET",
+        headers={
+            "Authorization": f"Bearer {api_token}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if not payload.get("success"):
+            return None
+        return sum(int(db.get("rows_written") or 0) for db in (payload.get("result") or []))
+    except Exception:
+        return None
 
 
 def _d1_http_query(account_id: str, database_id: str, api_token: str, sql: str) -> dict[str, Any]:
@@ -1256,20 +1296,99 @@ def _d1_http_query(account_id: str, database_id: str, api_token: str, sql: str) 
     return payload
 
 
+def check_d1_upstream_status(
+    account_id: str,
+    database_id: str | None,
+    api_token: str,
+    remote_fp: dict[str, Any],
+) -> dict[str, Any]:
+    """Compare remote DOL HTTP HEAD fingerprint against live D1 sync_state and meta_snapshot (0 writes)."""
+    if not database_id:
+        return {"up_to_date": False, "reason": "database_not_found", **remote_fp}
+
+    try:
+        sync_res = _d1_http_query(
+            account_id,
+            database_id,
+            api_token,
+            "SELECT snapshot_version, employers_loaded, employers_total, manifest_json FROM sync_state WHERE id = 1;",
+        )
+        meta_res = _d1_http_query(
+            account_id,
+            database_id,
+            api_token,
+            "SELECT snapshot_version, payload_json FROM meta_snapshot WHERE id = 1;",
+        )
+    except Exception:
+        return {"up_to_date": False, "reason": "tables_not_initialized", **remote_fp}
+
+    sync_rows = (sync_res.get("result") or [{}])[0].get("results") or []
+    meta_rows = (meta_res.get("result") or [{}])[0].get("results") or []
+    if not sync_rows:
+        return {"up_to_date": False, "reason": "sync_state_empty", **remote_fp}
+
+    sync_row = sync_rows[0]
+    meta_row = meta_rows[0] if meta_rows else {}
+    emp_loaded = int(sync_row.get("employers_loaded") or 0)
+    emp_total = int(sync_row.get("employers_total") or 0)
+    emp_ready = emp_total > 0 and emp_loaded >= emp_total
+
+    try:
+        manifest_obj = json.loads(sync_row.get("manifest_json") or "{}")
+    except Exception:
+        manifest_obj = {}
+    try:
+        meta_obj = json.loads(meta_row.get("payload_json") or "{}")
+    except Exception:
+        meta_obj = {}
+
+    d1_ver = sync_row.get("snapshot_version")
+    d1_fp = manifest_obj.get("dol_fingerprint")
+    d1_quarters = sorted(meta_obj.get("fiscal_quarters_loaded") or [])
+    remote_quarters = sorted(remote_fp.get("quarters") or [])
+
+    up_to_date = False
+    reason = "new_dol_release_detected"
+    if not emp_ready:
+        reason = "employers_incomplete"
+    elif d1_ver == remote_fp["snapshot_version"]:
+        up_to_date = True
+        reason = "snapshot_version_match"
+    elif d1_fp and d1_fp == remote_fp["fingerprint"]:
+        up_to_date = True
+        reason = "dol_fingerprint_match"
+    elif not d1_fp and d1_quarters and d1_quarters == remote_quarters:
+        up_to_date = True
+        reason = "quarters_bootstrap_match"
+
+    return {
+        "up_to_date": up_to_date,
+        "reason": reason,
+        "d1_snapshot_version": d1_ver,
+        "employers_loaded": emp_loaded,
+        "employers_total": emp_total,
+        **remote_fp,
+    }
+
+
 def sync_d1_http(
     account_id: str,
     database_id: str,
     api_token: str,
     snapshots_dir: Path,
     max_writes: int = 88_000,
+    include_filings: bool = False,
+    dol_fingerprint: str | None = None,
+    daily_account_cap: int = 90_000,
 ) -> dict[str, Any]:
-    """Quota-safe resumable D1 sync monitoring real-time meta.rows_written on every batch."""
+    """Quota-safe resumable D1 sync monitoring real-time meta.rows_written and daily account cap."""
     _, meta = _resolve_active_snapshot(snapshots_dir)
     ver = str(meta["snapshot_version"])
     emp_total = int(meta["resolved_employer_count"])
     filings_total = int(meta["total_unique_filings"])
     now_iso = datetime.now(timezone.utc).isoformat()
     public_meta = {k: v for k, v in meta.items() if k != "files"}
+    manifest_str = json.dumps({"dol_fingerprint": dol_fingerprint}, separators=(",", ":")) if dol_fingerprint else "{}"
 
     state_res = _d1_http_query(
         account_id,
@@ -1278,7 +1397,8 @@ def sync_d1_http(
         "SELECT snapshot_version, employers_loaded, filings_loaded, filings_complete FROM sync_state WHERE id = 1;",
     )
     rows = state_res["result"][0].get("results") or []
-    if rows and rows[0]["snapshot_version"] == ver:
+    same_version = bool(rows and rows[0]["snapshot_version"] == ver)
+    if same_version:
         emp_loaded = int(rows[0]["employers_loaded"])
         filings_loaded = int(rows[0]["filings_loaded"])
         filings_complete = int(rows[0]["filings_complete"])
@@ -1286,6 +1406,40 @@ def sync_d1_http(
         emp_loaded = 0
         filings_loaded = 0
         filings_complete = 0
+
+    target_done = (emp_loaded >= emp_total) and (not include_filings or filings_loaded >= filings_total)
+    if same_version and target_done:
+        return {
+            "snapshot_version": ver,
+            "rows_written_this_run": 0,
+            "max_writes_budget": max_writes,
+            "employers_loaded": emp_loaded,
+            "employers_total": emp_total,
+            "filings_loaded": filings_loaded,
+            "filings_total": filings_total,
+            "filings_complete": bool(filings_complete or not include_filings),
+            "skipped_already_synced": True,
+            "paused_daily_quota": False,
+        }
+
+    today_written = get_today_d1_rows_written(account_id, api_token)
+    effective_budget = (
+        max_writes if today_written is None else max(0, min(max_writes, daily_account_cap - today_written))
+    )
+    if effective_budget <= 0:
+        return {
+            "snapshot_version": ver,
+            "rows_written_this_run": 0,
+            "max_writes_budget": effective_budget,
+            "already_written_today": today_written,
+            "employers_loaded": emp_loaded,
+            "employers_total": emp_total,
+            "filings_loaded": filings_loaded,
+            "filings_total": filings_total,
+            "filings_complete": bool(filings_complete),
+            "skipped_already_synced": False,
+            "paused_daily_quota": True,
+        }
 
     total_written = 0
 
@@ -1297,13 +1451,13 @@ def sync_d1_http(
         return written
 
     def save_checkpoint() -> None:
-        done_flag = 1 if (emp_loaded >= emp_total and filings_loaded >= filings_total) else 0
+        done_flag = 1 if (emp_loaded >= emp_total and (not include_filings or filings_loaded >= filings_total)) else 0
         run_sql(
             "INSERT OR REPLACE INTO sync_state ("
             "id, snapshot_version, employers_loaded, employers_total, "
             "filings_loaded, filings_total, filings_complete, manifest_json, updated_at"
             f") VALUES (1, {_sql_lit(ver)}, {emp_loaded}, {emp_total}, "
-            f"{filings_loaded}, {filings_total}, {done_flag}, '{{}}', {_sql_lit(now_iso)});"
+            f"{filings_loaded}, {filings_total}, {done_flag}, {_sql_lit(manifest_str)}, {_sql_lit(now_iso)});"
         )
 
     run_sql(
@@ -1311,10 +1465,10 @@ def sync_d1_http(
         f"VALUES (1, {_sql_lit(ver)}, {_sql_lit(json.dumps(public_meta, separators=(',', ':')))}, {_sql_lit(now_iso)});"
     )
 
-    if emp_loaded < emp_total and total_written < max_writes:
+    if emp_loaded < emp_total and total_written < effective_budget:
         batches = 0
         for next_off, _, sql in iter_d1_employer_statements(snapshots_dir, start_offset=emp_loaded):
-            if total_written >= max_writes:
+            if total_written >= effective_budget:
                 break
             run_sql(sql)
             emp_loaded = next_off
@@ -1323,10 +1477,10 @@ def sync_d1_http(
                 save_checkpoint()
         save_checkpoint()
 
-    if emp_loaded >= emp_total and filings_loaded < filings_total and total_written < max_writes:
+    if include_filings and emp_loaded >= emp_total and filings_loaded < filings_total and total_written < effective_budget:
         batches = 0
         for next_off, _, sql in iter_d1_filing_statements(snapshots_dir, start_offset=filings_loaded):
-            if total_written >= max_writes:
+            if total_written >= effective_budget:
                 break
             run_sql(sql)
             filings_loaded = next_off
@@ -1335,14 +1489,17 @@ def sync_d1_http(
                 save_checkpoint()
         save_checkpoint()
 
-    filings_complete = 1 if (emp_loaded >= emp_total and filings_loaded >= filings_total) else 0
+    filings_complete = 1 if (emp_loaded >= emp_total and (not include_filings or filings_loaded >= filings_total)) else 0
     return {
         "snapshot_version": ver,
         "rows_written_this_run": total_written,
-        "max_writes_budget": max_writes,
+        "max_writes_budget": effective_budget,
+        "already_written_today": today_written,
         "employers_loaded": emp_loaded,
         "employers_total": emp_total,
         "filings_loaded": filings_loaded,
         "filings_total": filings_total,
         "filings_complete": bool(filings_complete),
+        "skipped_already_synced": False,
+        "paused_daily_quota": False,
     }

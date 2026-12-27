@@ -222,3 +222,57 @@ def check_and_sync_manifest(
         skipped_files=skipped,
         manifest_path=str(manifest_path),
     )
+
+
+def compute_remote_dol_fingerprint(
+    trailing_fys: int = 2,
+    all_quarters: bool = True,
+    head_fn=curl_head_metadata,
+    fetch_html_fn=curl_get_text,
+) -> dict:
+    """Fetch DOL performance page + HTTP HEAD metadata and compute a deterministic release fingerprint."""
+    html = fetch_html_fn(DOL_PERFORMANCE_URL)
+    releases = discover_dol_releases_from_html(
+        html,
+        base_url=DOL_PERFORMANCE_URL,
+        trailing_fys=trailing_fys,
+        all_quarters=all_quarters,
+    )
+    sorted_releases = sorted(releases, key=lambda r: (r.fiscal_year, r.quarter, r.filename), reverse=True)
+    files_meta: list[dict] = []
+    for rel in sorted_releases:
+        head = head_fn(rel.url)
+        files_meta.append(
+            {
+                "fiscal_year": rel.fiscal_year,
+                "quarter": rel.quarter,
+                "quarter_label": f"FY{rel.fiscal_year}_Q{rel.quarter}",
+                "filename": rel.filename,
+                "url": rel.url,
+                "etag": head.get("etag"),
+                "last_modified": head.get("last_modified"),
+                "bytes": head.get("bytes"),
+            }
+        )
+    canonical_payload = json.dumps(
+        [
+            {
+                "filename": f["filename"],
+                "etag": f["etag"] or "",
+                "last_modified": f["last_modified"] or "",
+                "bytes": f["bytes"] or 0,
+            }
+            for f in files_meta
+        ],
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    digest = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()[:12]
+    quarters = [f["quarter_label"] for f in files_meta]
+    q_slug = "_".join(q.replace("_", "") for q in quarters[:4]) or "DOL"
+    return {
+        "fingerprint": digest,
+        "snapshot_version": f"v_{q_slug}_{digest}",
+        "quarters": quarters,
+        "files": files_meta,
+    }
